@@ -5,7 +5,7 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis.core.errors import ConfigurationError
@@ -70,41 +70,31 @@ class Settings(BaseSettings):
     ollama_base_url: str = Field(default="http://127.0.0.1:11434")
     ollama_model: str = Field(default="llama3.2")
 
-    @field_validator("gemini_api_key")
-    @classmethod
-    def _validate_gemini_key(cls, value: str, info) -> str:
-        """Valida que a chave do Gemini esteja configurada quando é o provedor padrão."""
-        provider = info.data.get("default_provider", "gemini")
-        if provider == "gemini" and not value.strip():
-            raise ValueError(
-                "JARVIS_GEMINI_API_KEY é obrigatória quando default_provider='gemini'. "
-                "Configure no arquivo .env."
-            )
-        return value
+    @model_validator(mode="after")
+    def _validate_provider_credentials(self) -> "Settings":
+        """Garante que exista chave para o provedor padrão e que ele seja suportado.
 
-    @field_validator("nvidia_api_key")
-    @classmethod
-    def _validate_nvidia_key(cls, value: str, info) -> str:
-        """Valida que a chave da NVIDIA esteja configurada quando é o provedor padrão."""
-        provider = info.data.get("default_provider", "gemini")
-        if provider == "nvidia" and not value.strip():
+        Precisa ser um validador de modelo: só depois de todos os campos
+        preenchidos é possível correlacionar ``default_provider`` com a chave.
+        """
+        key_by_provider = {
+            "gemini": (self.gemini_api_key, "JARVIS_GEMINI_API_KEY"),
+            "nvidia": (self.nvidia_api_key, "JARVIS_NVIDIA_API_KEY"),
+            "omniroute": (self.omniroute_api_key, "JARVIS_OMNIROUTE_API_KEY"),
+        }
+        provider = (self.default_provider or "").strip().lower()
+        if provider not in key_by_provider:
             raise ValueError(
-                "JARVIS_NVIDIA_API_KEY é obrigatória quando default_provider='nvidia'. "
+                f"default_provider='{self.default_provider}' inválido. "
+                f"Use: {', '.join(sorted(key_by_provider))}."
+            )
+        value, env_name = key_by_provider[provider]
+        if not value.strip():
+            raise ValueError(
+                f"{env_name} é obrigatória quando default_provider='{provider}'. "
                 "Configure no arquivo .env."
             )
-        return value
-
-    @field_validator("omniroute_api_key")
-    @classmethod
-    def _validate_omniroute_key(cls, value: str, info) -> str:
-        """Valida que a chave do Omniroute esteja configurada quando é o provedor padrão."""
-        provider = info.data.get("default_provider", "gemini")
-        if provider == "omniroute" and not value.strip():
-            raise ValueError(
-                "JARVIS_OMNIROUTE_API_KEY é obrigatória quando default_provider='omniroute'. "
-                "Configure no arquivo .env."
-            )
-        return value
+        return self
 
     def ensure_directories(self) -> None:
         """Cria os diretórios necessários para o funcionamento do JARVIS."""

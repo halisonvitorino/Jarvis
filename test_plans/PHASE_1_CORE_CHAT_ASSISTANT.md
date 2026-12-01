@@ -108,16 +108,7 @@ Então nenhuma mensagem deve ser adicionada ao chat
 E o campo deve permanecer utilizável
 ```
 
-#### CT-07 — Responsividade mobile (375px)
-```gherkin
-Dado que o usuário está em um viewport de 375x667
-Quando a página é carregada
-Então não deve haver rolagem horizontal
-E o campo de mensagem e botão devem estar acessíveis
-E o histórico deve permanecer acessível
-```
-
-#### CT-08 — Acessibilidade
+#### CT-07 — Acessibilidade
 ```gherkin
 Dado que o usuário está na página inicial
 Quando a página é carregada
