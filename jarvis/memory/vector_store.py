@@ -33,11 +33,6 @@ class VectorStore:
         self.storage_dir = (
             Path(storage_dir).resolve() if storage_dir else None
         )
-        # Garantir coleção nova: remover diretório anterior se existir
-        import shutil
-        if self.storage_dir:
-            if self.storage_dir.exists():
-                shutil.rmtree(self.storage_dir, ignore_errors=True)
         self.client = chromadb.PersistentClient(path=str(self.storage_dir) if self.storage_dir else None)
         self.collection = self.client.get_or_create_collection(name="jarvis_memory")
         logger.info("VectorStore initialized with collection 'jarvis_memory'")

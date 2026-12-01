@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -21,11 +21,11 @@ def conversation_manager_with_mock(tmp_path):
     # Mock do modelo para retorno determinístico
     mock_response = "Resposta baseada no contexto"
 
-    def mock_generate(model, prompt, system_prompt, **kwargs):
+    def mock_generate(self, provider, model, prompt, system_prompt, **kwargs):
         return mock_response
 
-    cm._generate_with_provider = mock_generate
-    yield cm, session_manager
+    with patch.object(ConversationManager, "_generate_with_provider", mock_generate):
+        yield cm, session_manager
 
 
 def test_memory_influences_chat_response(
@@ -72,7 +72,8 @@ def test_interactions_persisted_to_memory(
     # Verificar que o perfil foi extraído
     profile = cm.memory_manager.get_user_profile(session_id)
     assert "preferencias" in profile
-    assert any("Python" in p for p in profile["preferencias"])
+    # Regex captura a frase completa após "gosto de"
+    assert any("programação em python" in p.lower() for p in profile["preferencias"])
 
 
 def test_session_isolation_in_chat(

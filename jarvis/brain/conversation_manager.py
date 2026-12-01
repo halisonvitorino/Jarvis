@@ -11,9 +11,11 @@ from jarvis.brain.session_manager import ChatMessage, ChatSession, SessionManage
 from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
 from jarvis.core.retry import retry_with_backoff
+from jarvis.integrations.ai_client import NonRetryableError
 from jarvis.integrations.ai_client import AIClient
 from jarvis.integrations.gemini_client import GeminiClient, GeminiError
 from jarvis.integrations.nvidia_client import NvidiaClient, NvidiaError
+from jarvis.integrations.ollama_client import OllamaClient, OllamaError
 from jarvis.integrations.ollama_client import OmnirouteClient, OmnirouteError
 from jarvis.memory import MemoryManager
 
@@ -34,6 +36,7 @@ class ConversationManager:
     omniroute_client: OmnirouteClient = field(init=False)
     gemini_client: GeminiClient = field(init=False)
     nvidia_client: NvidiaClient = field(init=False)
+    ollama_client: OllamaClient = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
     _locks_guard: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -71,6 +74,10 @@ class ConversationManager:
             base_url=self.settings.omniroute_base_url,
             api_key=self.settings.omniroute_api_key,
         )
+        self.ollama_client = OllamaClient(
+            base_url=self.settings.ollama_base_url,
+            model=self.settings.ollama_model,
+        )
         self.memory_manager = MemoryManager()
 
         # Registrar provedores e suas excecoes especificas
@@ -78,16 +85,18 @@ class ConversationManager:
             "gemini": self.gemini_client,
             "nvidia": self.nvidia_client,
             "omniroute": self.omniroute_client,
+            "ollama": self.ollama_client,
         }
         self._provider_errors = {
             "gemini": GeminiError,
             "nvidia": NvidiaError,
             "omniroute": OmnirouteError,
+            "ollama": OllamaError,
         }
 
         # Definir ordem de fallback: primario primeiro, depois alternativas
         provider_order = [self.settings.default_provider]
-        for p in ("gemini", "nvidia", "omniroute"):
+        for p in ("gemini", "nvidia", "omniroute", "ollama"):
             if p not in provider_order:
                 provider_order.append(p)
         self.model_router.set_providers(provider_order)
@@ -159,6 +168,7 @@ class ConversationManager:
             max_delay=10.0,
             backoff_factor=2.0,
             exceptions=(Exception,),
+            non_retryable_exceptions=(NonRetryableError,),
         )
         def _generate_with_retry() -> str:
             return client.generate(model=model, **kwargs)

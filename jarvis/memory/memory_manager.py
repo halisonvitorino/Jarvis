@@ -20,7 +20,7 @@ from typing import Any, Optional, List
 from jarvis.memory import MemoryStore
 from jarvis.core.config import PROJECT_ROOT
 from jarvis.core.config import get_settings
-from jarvis.memory.vector_store import VectorStore
+from jarvis.memory.vector_store import vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +35,12 @@ class MemoryManager:
         self, storage_dir: Optional[str] = None, chroma_db_path: Optional[str] = None
     ) -> None:
         self.memory = MemoryStore(storage_dir)
-        # VectorStore usa caminho próprio (padrão: data/chroma)
-        vs_path = chroma_db_path or str(PROJECT_ROOT / "data" / "chroma")
-        self.vs = VectorStore(storage_dir=vs_path)
+        # Usa o singleton VectorStore para evitar múltiplas instâncias ChromaDB
+        self.vs = vector_store
         logger.info(
-            "MemoryManager initialized with storage at %s and VectorStore at %s",
+            "MemoryManager initialized with storage at %s and shared VectorStore at %s",
             self.memory.storage_dir,
-            vs_path,
+            vector_store.storage_dir,
         )
 
     def update_session_memory(self, session_id: str, role: str, content: str) -> dict[str, str]:

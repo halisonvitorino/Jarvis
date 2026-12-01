@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # Omniroute model (alternativo)
     omniroute_model: str = Field(default="omniroute/default")
 
+    # Ollama Configuration (modelo local)
+    ollama_base_url: str = Field(default="http://127.0.0.1:11434")
+    ollama_model: str = Field(default="llama3.2")
+
     @field_validator("gemini_api_key")
     @classmethod
     def _validate_gemini_key(cls, value: str, info) -> str:

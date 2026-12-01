@@ -442,14 +442,15 @@ class TestConversationManager(ConversationManager):
 
     def _generate_with_provider(
         self,
+        provider: str,
         model: str,
         prompt: str,
         system_prompt: str,
     ) -> str:
         """Delegação direta para o cliente injetado conforme provider do teste."""
-        if self._test_provider == "gemini":
+        if provider == "gemini" or self._test_provider == "gemini":
             return self.gemini_client.generate(prompt, system_prompt, model)
-        if self._test_provider == "nvidia":
+        if provider == "nvidia" or self._test_provider == "nvidia":
             return self.nvidia_client.generate(prompt, system_prompt, model)
         return self.omniroute_client.generate(prompt, system_prompt, model)
 

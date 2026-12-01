@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import ipaddress
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -182,11 +185,11 @@ def create_app(
                         model_path=str(onnx_path), config_path=str(json_path)
                     )
                     tts.load_model()
-                    print("✅ TTS automático carregado dos modelos do projeto")
+                    print("TTS automático carregado dos modelos do projeto")
                 except Exception as e:
-                    print(f"❌ Não foi possível carregar TTS automático: {e}")
+                    print(f"Não foi possível carregar TTS automático: {e}")
             else:
-                print(f"⚠️ Modelos TTS não encontrados em: {models_dir}")
+                print(f"Modelos TTS não encontrados em: {models_dir}")
 
         yield
 
@@ -200,6 +203,8 @@ def create_app(
     )
     app.add_middleware(LoopbackClientMiddleware)
     conversation_manager = manager or ConversationManager()
+    # Thread pool for running synchronous chat() in WebSocket
+    executor = ThreadPoolExecutor(max_workers=4)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.middleware("http")
@@ -304,13 +309,22 @@ def create_app(
         conversation_manager.session_manager.clear_all_sessions()
         return {"status": "cleared"}
 
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(session_id: str) -> dict[str, str]:
+        """Deleta uma sessão específica."""
+        try:
+            conversation_manager.session_manager.delete_session(session_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"status": "deleted"}
+
     @app.websocket("/ws/voice")
     async def websocket_voice(websocket: WebSocket):
         await websocket.accept()
         import json
         import asyncio
         import numpy as np
-        
+
         # Voice state
         voice_state = {
             "volume": 0.0,
@@ -318,11 +332,11 @@ def create_app(
             "speaking": False,
             "thinking": False
         }
-        
+
         # Audio buffer for analysis
         audio_buffer = []
         buffer_size = 1024
-        
+
         try:
             while True:
                 # Receive audio data from client
@@ -336,14 +350,14 @@ def create_app(
                             # Calculate RMS volume
                             rms = np.sqrt(np.mean(samples ** 2))
                             voice_state["volume"] = min(1.0, float(rms) * 10)
-                            
+
                             # Calculate FFT frequency bands
                             if len(samples) >= 256:
                                 # Apply windowing
                                 windowed = samples * np.hanning(len(samples))
                                 fft = np.fft.rfft(windowed, n=256)
                                 magnitudes = np.abs(fft[:129])
-                                
+
                                 # Create 8-16 bands (mel-scale approximation)
                                 band_size = 128 // 8  # 16 bands from 128 frequency bins
                                 bands = []
@@ -357,29 +371,168 @@ def create_app(
                                     # Normalize to 0-1
                                     band_val = min(1.0, float(band_val) * 5)
                                     bands.append(band_val)
-                                    
+
                                 # Pad to 16 bands if needed
                                 while len(bands) < 16:
                                     bands.append(0.0)
                                 voice_state["bands"] = bands[:16]
-                            
+
                             # Detect speaking state
                             if voice_state["volume"] > 0.3:
                                 voice_state["speaking"] = True
                             else:
                                 voice_state["speaking"] = False
-                        
+
                 except (json.JSONDecodeError, KeyError, TypeError):
                     pass
-                
+
                 # Send current voice state
                 await websocket.send_text(json.dumps(voice_state))
                 await asyncio.sleep(0.03)  # ~30fps
-                
+
         except Exception as e:
             print(f"WebSocket error: {e}")
         finally:
             await websocket.close()
+
+    @app.websocket("/ws/chat")
+    async def websocket_chat(websocket: WebSocket):
+        """WebSocket endpoint for the TanStack Start frontend.
+
+        Protocol (frontend -> backend):
+          { "type": "user_text", "text": "..." }
+
+        Protocol (backend -> frontend):
+          { "type": "state", "value": "idle|listening|thinking|speaking" }
+          { "type": "audio", "rms": 0.5, "bands": [...], "pitch": 170 }
+          { "type": "caption", "text": "...", "final": true }
+          { "type": "transcript", "text": "..." }
+        """
+        await websocket.accept()
+        import json
+
+        # State for the orb visualization
+        current_state = "idle"
+        session_id: str | None = None
+
+        try:
+            while True:
+                data = await websocket.receive_text()
+                try:
+                    msg = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+
+                msg_type = msg.get("type")
+
+                if msg_type == "user_text":
+                    text = (msg.get("text") or "").strip()
+                    if not text:
+                        continue
+
+                    # Get session_id from message or create new
+                    if session_id is None:
+                        msg_session_id = msg.get("session_id")
+                        if msg_session_id:
+                            session_id = msg_session_id
+                        else:
+                            session = conversation_manager.create_session("Nova conversa")
+                            session_id = session.id
+
+                    # Send thinking state
+                    await websocket.send_text(json.dumps({
+                        "type": "state",
+                        "value": "thinking"
+                    }))
+
+                    # Send user transcript
+                    await websocket.send_text(json.dumps({
+                        "type": "transcript",
+                        "text": text
+                    }))
+
+                    # Process through conversation manager (run sync chat in thread pool)
+                    try:
+                        loop = asyncio.get_event_loop()
+                        result = await loop.run_in_executor(
+                            executor,
+                            lambda: conversation_manager.chat(
+                                session_id=session_id,
+                                message=text,
+                            )
+                        )
+                        response_text = result.get("response", "")
+                    except Exception as exc:
+                        response_text = f"Erro: {exc}"
+
+                    # Send speaking state
+                    await websocket.send_text(json.dumps({
+                        "type": "state",
+                        "value": "speaking"
+                    }))
+
+                    # Send caption (the response)
+                    await websocket.send_text(json.dumps({
+                        "type": "caption",
+                        "text": response_text,
+                        "final": True
+                    }))
+
+                    # Simulate audio data for the orb (since we don't have real TTS audio here)
+                    # In a real implementation, this would come from TTS synthesis
+                    import random
+                    import math
+                    import time
+
+                    # Generate simulated audio bands based on text
+                    words = response_text.split()
+                    duration = max(1.0, len(words) * 0.15)  # ~150ms per word
+                    start_time = time.time()
+
+                    while time.time() - start_time < duration:
+                        elapsed = time.time() - start_time
+                        # Simulate speech envelope
+                        env = max(0, math.sin(elapsed * 9) * 0.5 + math.sin(elapsed * 23) * 0.3 + 0.35)
+                        rms = min(1.0, env * (0.6 + random.random() * 0.4))
+
+                        # Generate frequency bands (8 bands like the frontend expects)
+                        pitch = 170  # default "medio" pitch
+                        bands = []
+                        for i in range(8):
+                            # Gaussian distribution around center frequency
+                            center = 3.5
+                            w = math.exp(-(i - center) ** 2 / 4)
+                            band_val = min(1.0, rms * w * (0.75 + random.random() * 0.35))
+                            bands.append(band_val)
+
+                        await websocket.send_text(json.dumps({
+                            "type": "audio",
+                            "rms": rms,
+                            "bands": bands,
+                            "pitch": pitch
+                        }))
+                        await asyncio.sleep(0.033)  # ~30fps
+
+                    # Return to idle
+                    await websocket.send_text(json.dumps({
+                        "type": "state",
+                        "value": "idle"
+                    }))
+                    await websocket.send_text(json.dumps({
+                        "type": "audio",
+                        "rms": 0,
+                        "bands": [],
+                    }))
+
+        except WebSocketDisconnect:
+            pass
+        except Exception as e:
+            print(f"WebSocket chat error: {e}")
+        finally:
+            try:
+                await websocket.close()
+            except Exception:
+                pass  # Already closed or any other close error
     return app
 
 

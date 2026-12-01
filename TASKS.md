@@ -42,7 +42,7 @@ Construir o primeiro assistente funcional por texto.
 
 - [x] Integrar cliente IA (Gemini, NVIDIA, Omniroute)
 - [x] Criar Model Router com fallback automático entre provedores
-- [x] Validar chamada a modelos IA reais - 28/30 testes passing
+- [x] Validar chamada a modelos IA reais
 - [x] Fallback entre provedores: Gemini → NVIDIA → Omniroute
 
 ## Interface
@@ -54,11 +54,11 @@ Construir o primeiro assistente funcional por texto.
 ## Testes
 
 - [x] Testar fluxo completo da API com cliente de modelo simulado
-- [x] 45 testes passing (100%)
+- [x] Testes passing (100%)
 
 Nota: sessões são mantidas em memória com persistência JSON no `jarvis/data/memory/`. O limite é 50 sessões e 200 mensagens por sessão; cada prompt usa até 20 mensagens recentes. Corpos de requisição têm limite de 64 KiB; respostas do IA têm limite de 2048 tokens e 1 MiB. O histórico é ordenado por atividade recente. Reenvios usam um identificador idempotente por sessão; os 1.000 IDs concluídos mais recentes são retidos. Reutilizar uma chave retida com outro texto na mesma sessão retorna `409`. A API aceita apenas clientes de loopback. Reinicie o serviço para limpar as sessões ao atingir o limite. O cliente aceita apenas IPs literais de loopback para IA e recusa proxies e redirecionamentos. A API fica disponível em `http://localhost:20133` com Uvicorn.
 
---- 
+---
 
 # PHASE 0.5 - RESTAURAÇÃO DA BASE (correção)
 
@@ -73,7 +73,7 @@ Alinhar testes e dependências ao estado atual do código após a implementaçã
 - [x] Adicionar testes de validação de schema (mensagem vazia → 422, body grande → 413)
 - [x] Adicionar teste de 503 quando todos os provedores de IA falham
 - [x] Adicionar testes de busca vetorial semântica
-- [x] Todos os 45 testes passando
+- [x] Todos os testes passando
 
 ---
 
@@ -97,7 +97,7 @@ Permitir que o Jarvis lembre de informações permanentemente.
 ## Banco Vetorial
 
 - [x] Instalar ChromaDB - Concluído na Phase 0.5 adjustment
-- [x] Criar embeddings - Implementado via hash-based approach em MemoryManager._create_embedding()
+- [x] Criar embeddings - Implementado via hash-based approach em MemoryManager.\_create_embedding()
 - [x] Criar busca semântica - Implementado em MemoryManager.semantic_search()
 
 ## Conhecimento
@@ -107,7 +107,7 @@ Permitir que o Jarvis lembre de informações permanentemente.
 - [ ] Armazenar rotinas - Pendente para Fase 3
 - [ ] Armazenar conhecimentos aprendidos - Pendente para Fase 3
 
---- 
+---
 
 # PHASE 3 - VOICE ASSISTANT
 
@@ -123,13 +123,13 @@ Adicionar comunicação por voz ao Jarvis.
 - [x] Wake Word detection - detector de palavra-chave em jarvis/voice/wake_word.py
 - [x] Conversação por voz - integração com ConversationManager em jarvis/voice/voice_conversation.py
 - [x] Utilitários de áudio - gravação, conversão, validação em jarvis/voice/audio_utils.py
-- [x] Testes de voz - suíte completa em tests/test_voice_*.py (mocks para todos os motores)
+- [x] Testes de voz - suíte completa em tests/test*voice*\*.py (mocks para todos os motores)
 - [ ] Interrupção por voz - Pendente para ajuste futuro (depende de hardware de áudio)
 - [ ] Command Queue - Pendente para ajuste futuro (depende de hardware de áudio)
 
 ## Módulos Criados
 
-- [x] jarvis/voice/__init__.py - Exportação dos módulos de voz
+- [x] jarvis/voice/**init**.py - Exportação dos módulos de voz
 - [x] jarvis/voice/stt.py - Speech-to-Text com faster-whisper
 - [x] jarvis/voice/tts.py - Text-to-Speech com piper-tts
 - [x] jarvis/voice/wake_word.py - Detecção de palavra-chave

@@ -8,6 +8,10 @@ class AIClientError(RuntimeError):
     """Exceção base para erros de clientes de provedores de IA."""
 
 
+class NonRetryableError(AIClientError):
+    """Erros que não devem disparar retry (ex: quota excedida, auth inválido)."""
+
+
 class AIClient(ABC):
     """Interface abstrata para clientes de provedores de IA.
 

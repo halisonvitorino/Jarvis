@@ -18,6 +18,7 @@ def retry_with_backoff(
     max_delay: float = 30.0,
     backoff_factor: float = 2.0,
     exceptions: tuple[type[Exception], ...] = (Exception,),
+    non_retryable_exceptions: tuple[type[Exception], ...] = (),
 ) -> Callable[[Callable[..., T]], Callable[..., T]]:
     """Decorador que executa retry com backoff exponencial.
 
@@ -41,6 +42,13 @@ def retry_with_backoff(
                 try:
                     return func(*args, **kwargs)
                 except exceptions as exc:
+                    # Se for uma exceção não-retryable, re-lança imediatamente
+                    if isinstance(exc, non_retryable_exceptions):
+                        logger.warning(
+                            "Erro não-retryable detectado: %s. Falhando imediatamente sem retry.",
+                            exc,
+                        )
+                        raise
                     last_exception = exc
                     if attempt < max_retries:
                         logger.warning(

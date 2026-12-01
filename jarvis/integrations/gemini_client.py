@@ -8,7 +8,7 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-from jarvis.integrations.ai_client import AIClient, AIClientError
+from jarvis.integrations.ai_client import AIClient, AIClientError, NonRetryableError
 
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB máximo
 MAX_GENERATED_TOKENS = 2048
@@ -103,6 +103,11 @@ class GeminiClient(AIClient):
 
         except urllib.error.HTTPError as e:
             error_body = e.read().decode("utf-8")[:200]
+            # HTTP 429 = quota exceeded, não deve fazer retry
+            if e.code == 429:
+                raise NonRetryableError(
+                    f"Quota do Gemini excedida (HTTP 429): {error_body}"
+                ) from e
             raise GeminiError(
                 f"A solicitação ao Gemini falhou (HTTP {e.code}): {error_body}"
             ) from e

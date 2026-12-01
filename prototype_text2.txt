@@ -1,0 +1,57 @@
+J.A.R.V.I.SSISTEMA DE ASSISTÊNCIA+ NOVA CONVERSAHISTÓRICO · 1Nova conversa0 msgs · 16:36×LINKSIMULAÇÃONÚCLEOEM ESPERAHORA16:36:20SIMULAÇÃONOVA CONVERSAv2.0Em esperaENVIARUsar WebSocketSimular falaTomGraveMédioAgudoEm esperaOuvindoPensandoTRANSCRIÇÃONenhuma mensagem ainda.
+
+	
+		Edit with
+		
+  
+  
+  
+  
+    
+      
+      
+      
+      
+    
+  
+
+
+
+	
+	
+	
+	
+	
+		
+			
+		
+	
+
+
+	(() => {
+		if (window.self !== window.top || navigator.userAgent.includes('puppeteer')) {
+			const badge = document.querySelector('#lovable-badge');
+			if (badge) {
+				badge.style.display = 'none';
+			}
+			return;
+		}
+
+		const closeButton = document.querySelector('#lovable-badge-close');
+		if (closeButton) {
+			closeButton.addEventListener('click', function(event) {
+				event.preventDefault();
+				event.stopPropagation();
+				const badge = document.querySelector('#lovable-badge');
+				if (badge) {
+					badge.classList.add('closing');
+					setTimeout(function() {
+						if (badge) {
+							badge.style.display = 'none';
+						}
+					}, 240);
+				}
+			});
+		}
+	})();
+

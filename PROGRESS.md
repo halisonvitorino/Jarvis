@@ -9,7 +9,7 @@ Leia junto com PRD.md, PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES
 
 PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa por voz, testes).
 
---- 
+---
 
 # Concluído
 
@@ -31,7 +31,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - **Testes de voz adicionados** - 5 arquivos de teste (test_voice_stt.py, test_voice_tts.py, test_voice_wake_word.py, test_voice_audio_utils.py, test_voice_conversation.py) com mocks para todos os motores de voz
 - **Correção de importação** - voice_conversation.py corrigido de `jarvoice` para `jarvis.voice`
 
---- 
+---
 
 # PHASE 1 - CORE CHAT ASSISTANT
 
@@ -61,7 +61,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - Respostas novas são anunciadas por uma região acessível; histórico carregado não é anunciado em massa
 - **Memory System ativo**: perfis de usuário, histórico pesquisável e context summary disponíveis
 
---- 
+---
 
 # PHASE 2 - MEMORY SYSTEM
 
@@ -74,7 +74,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - search_history com busca case-insensitive
 - get_all_context para contexto completo da sessão
 
---- 
+---
 
 # PHASE 3 - VOICE ASSISTANT
 
@@ -93,7 +93,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - Interrupção por voz - Pendente
 - Command Queue - Pendente
 
---- 
+---
 
 # Decisões técnicas
 
@@ -110,7 +110,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - Ordem do bootstrap: config -> diretórios -> logs -> excepthook -> migrações -> evento de startup.
 - `python -m jarvis` retorna 0 em sucesso e 1 em erro de configuração/inicialização.
 
---- 
+---
 
 # Validação da PHASE 0
 
@@ -118,7 +118,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
    ```powershell
    python -m pytest -q
    ```
-   Resultado: **45 passed in ~1.2s** (100% dos testes passando).
+   Resultado: (100% dos testes passando).
 2. Smoke test do bootstrap confirmada:
    ```powershell
    python -m jarvis
@@ -127,7 +127,7 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 3. Escopo mantido: **FastAPI permanece na PHASE 1 (concluída)**. A base da fase 0 foi concluída sem incluir API web, e o roadmap já considera a API como parte do primeiro assistente funcional.
 4. Voice Assistant inicializado: importações de `jarvis.voice` funcionam corretamente.
 
---- 
+---
 
 # Concluído
 
@@ -135,10 +135,10 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - Módulo `jarvis/memory/vector_store.py` criado com classe VectorStore para busca semântica
 - Método `MemoryManager.semantic_search()` adicionado para busca de memória contextual
 - Dependência `chromadb>=1.0,<2` adicionada ao `requirements.txt`
-- Todos os 45 testes de memória passando (5/5)
+- Todos os testes de memória passando (5/5)
 - App inicializável via `python -m jarvis` - validado
 
---- 
+---
 
 # Fase atual
 
@@ -167,11 +167,12 @@ PHASE 4 - VISION SYSTEM: em implementação. Captura de tela, OCR e leitura de i
 
 - Busca vetorial (ChromaDB) - Concluída na Phase 0.5
 
---- 
+---
 
 # Próximo passo
 
 Iniciar Phase 4 - Vision System conforme ROADMAP.md. Implementar:
+
 - Captura de tela (screenshot)
 - OCR (EasyOCR/Tesseract)
 - Leitura de imagens

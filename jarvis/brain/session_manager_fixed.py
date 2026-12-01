@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 from threading import Lock
 from uuid import uuid4
 
-MAX_SESSIONS = 500
-MAX_MESSAGES_PER_SESSION = 200
+MAX_SESSIONS = 50
+MAX_MESSAGES_PER_SESSION = 20
 
 
 class SessionLimitError(RuntimeError):

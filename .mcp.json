@@ -1,11 +1,18 @@
 {
-	"mcpServers": {
-		"playwright": {
-			"type": "stdio",
-			"command": "npx",
-			"args": [
-				"@playwright/mcp@latest"
-			]
-		}
-	}
+  "mcpServers": {
+    "playwright": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"]
+    },
+    "graphlore": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["graphlore@latest"],
+      "env": {
+        "GRAPHLORE_PROJECT_DIR": "C:\\Users\\halis\\Desenvolvimento\\Jarvis",
+        "GRAPHLORE_TOOLSET": "lean"
+      }
+    }
+  }
 }

@@ -12,12 +12,131 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_GENERATED_TOKENS = 2048
 
 
+class OllamaError(AIClientError):
+    """Indica falha ao solicitar uma resposta ao Ollama local."""
+
+
+class OllamaClient(AIClient):
+    """Cliente para interagir com o Ollama local (execução de modelos locais).
+
+    Este cliente é distinto do OmnirouteClient e possui implementação
+    e configuração próprias, conforme especificado no AUDITORIA.md.
+    """
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
+        self.model = model or "llama3.2"
+
+    def generate(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ) -> str:
+        """Gera uma resposta usando o Ollama local.
+
+        Args:
+            prompt: Mensagem do usuário.
+            system_prompt: Prompt do sistema (personalidade do assistente).
+            model: Nome do modelo Ollama (ex: llama3.2, mistral).
+            temperature: Criatividade da resposta (0.0 a 2.0).
+            top_p: Amostragem de núcleo (0.0 a 1.0).
+            max_tokens: Número máximo de tokens gerados.
+
+        Returns:
+            Texto da resposta gerada.
+
+        Raises:
+            OllamaError: Se a solicitação falhar.
+        """
+        if model is None:
+            model = self.model
+
+        # Ollama API /api/generate
+        payload: dict[str, Any] = {
+            "model": model,
+            "prompt": prompt,
+            "system": system_prompt or "",
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                "top_p": top_p,
+                "num_predict": max_tokens,
+            },
+        }
+
+        headers = {"Content-Type": "application/json"}
+
+        try:
+            req = request.Request(
+                f"{self.base_url}/api/generate",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with request.urlopen(req, timeout=60) as response:
+                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(response_bytes) > MAX_RESPONSE_BYTES:
+                    raise OllamaError("A resposta do Ollama excede o limite permitido.")
+                body = json.loads(response_bytes.decode("utf-8"))
+        except (
+            error.URLError,
+            OSError,
+        ) as exc:
+            raise OllamaError("A solicitação ao Ollama falhou.") from exc
+
+        if not isinstance(body, dict):
+            raise OllamaError("O Ollama retornou uma resposta inválida.")
+
+        text = body.get("response", "")
+        if not isinstance(text, str) or not text.strip():
+            raise OllamaError("O Ollama retornou uma resposta vazia.")
+        return text.strip()
+
+    def is_available(self) -> bool:
+        """Verifica se o servidor Ollama local está acessível."""
+        try:
+            req = request.Request(
+                f"{self.base_url}/api/tags",
+                headers={"Content-Type": "application/json"},
+                method="GET",
+            )
+            with request.urlopen(req, timeout=5) as response:
+                return response.status == 200
+        except Exception:
+            return False
+
+    def health_check(self) -> dict:
+        """Realiza uma verificação de saúde simples do Ollama."""
+        try:
+            available = self.is_available()
+            return {
+                "available": available,
+                "model": self.model,
+                "base_url": self.base_url,
+                "reason": None if available else "Ollama server not reachable",
+            }
+        except Exception as exc:  # pylint: disable=broad-except
+            return {"available": False, "reason": str(exc)}
+
+
 class OmnirouteError(AIClientError):
     """Indica falha ao solicitar uma resposta ao serviço Omniroute."""
 
 
 class OmnirouteClient(AIClient):
-    """Cliente para interagir com o serviço Omniroute."""
+    """Cliente para interagir com o serviço Omniroute.
+
+    Distinto do OllamaClient: o Omniroute é um serviço remoto de roteamento
+    de modelos, enquanto o Ollama executa modelos localmente.
+    """
 
     def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None) -> None:
         self.base_url = (base_url or "http://127.0.0.1:20128/v1").rstrip("/")

@@ -10,8 +10,8 @@ from uuid import uuid4
 from jarvis.core.config import PROJECT_ROOT
 from jarvis.database.connection import open_connection
 
-MAX_SESSIONS = 500
-MAX_MESSAGES_PER_SESSION = 200
+MAX_SESSIONS = 50
+MAX_MESSAGES_PER_SESSION = 20
 
 
 class SessionLimitError(RuntimeError):
@@ -212,4 +212,14 @@ class SessionManager:
             with open_connection(self.database_path) as conn:
                 conn.execute("DELETE FROM messages")
                 conn.execute("DELETE FROM sessions")
+                conn.commit()
+
+    def delete_session(self, session_id: str) -> None:
+        """Deleta uma sessão específica."""
+        with self._sessions_lock:
+            if session_id in self._sessions:
+                del self._sessions[session_id]
+            with open_connection(self.database_path) as conn:
+                conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
                 conn.commit()
