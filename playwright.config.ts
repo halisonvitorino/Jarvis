@@ -73,7 +73,7 @@ export default defineConfig({
   /* Run your local dev server before starting the tests */
   webServer: {
     command:
-      "python -m uvicorn jarvis.ui.api_test:test_app --host 127.0.0.1 --port 8001",
+      "python -m uvicorn tests.api_fixtures:create_test_app --factory --host 127.0.0.1 --port 8001",
     url: "http://127.0.0.1:8001/api/sessions",
     reuseExistingServer: !process.env.CI,
     timeout: 60000,

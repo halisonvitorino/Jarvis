@@ -26,6 +26,14 @@ class LogLevel(StrEnum):
     CRITICAL = "CRITICAL"
 
 
+# Provedores suportados e o campo que guarda a chave de API de cada um.
+_PROVIDER_API_KEY_FIELDS = {
+    "gemini": "gemini_api_key",
+    "nvidia": "nvidia_api_key",
+    "omniroute": "omniroute_api_key",
+}
+
+
 class Settings(BaseSettings):
     """Configurações tipadas. Caminhos relativos são resolvidos a partir da raiz do projeto."""
 
@@ -72,28 +80,24 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_provider_credentials(self) -> "Settings":
-        """Garante que exista chave para o provedor padrão e que ele seja suportado.
+        """Normaliza ``default_provider`` e exige a chave do provedor escolhido.
 
         Precisa ser um validador de modelo: só depois de todos os campos
         preenchidos é possível correlacionar ``default_provider`` com a chave.
         """
-        key_by_provider = {
-            "gemini": (self.gemini_api_key, "JARVIS_GEMINI_API_KEY"),
-            "nvidia": (self.nvidia_api_key, "JARVIS_NVIDIA_API_KEY"),
-            "omniroute": (self.omniroute_api_key, "JARVIS_OMNIROUTE_API_KEY"),
-        }
-        provider = (self.default_provider or "").strip().lower()
-        if provider not in key_by_provider:
+        provider = self.default_provider.strip().lower()
+        field_name = _PROVIDER_API_KEY_FIELDS.get(provider)
+        if field_name is None:
             raise ValueError(
                 f"default_provider='{self.default_provider}' inválido. "
-                f"Use: {', '.join(sorted(key_by_provider))}."
+                f"Use: {', '.join(sorted(_PROVIDER_API_KEY_FIELDS))}."
             )
-        value, env_name = key_by_provider[provider]
-        if not value.strip():
+        if not getattr(self, field_name).strip():
             raise ValueError(
-                f"{env_name} é obrigatória quando default_provider='{provider}'. "
-                "Configure no arquivo .env."
+                f"JARVIS_{field_name.upper()} é obrigatória quando "
+                f"default_provider='{provider}'. Configure no arquivo .env."
             )
+        self.default_provider = provider
         return self
 
     def ensure_directories(self) -> None:

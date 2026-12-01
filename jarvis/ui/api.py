@@ -166,13 +166,14 @@ def _serialize_session(session: Any) -> dict[str, str]:
 def create_app(
     manager: ConversationManager | None = None,
     tts: TextToSpeech | None = None,
+    load_tts: bool = True,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         nonlocal tts  # 1. Usa a variável 'tts' externa em vez de criar uma local
         bootstrap()
 
-        if tts is None:
+        if tts is None and load_tts:
             # 2. Aponta para a pasta 'data' na raiz do projeto (3 níveis acima de api.py)
             project_root = Path(__file__).resolve().parent.parent.parent
             models_dir = project_root / "data" / "voice" / "models"

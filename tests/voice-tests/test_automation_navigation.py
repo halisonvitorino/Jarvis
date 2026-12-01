@@ -16,16 +16,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from fastapi.testclient import TestClient
-
-from jarvis.ui.api_test import create_test_app
+from tests.api_fixtures import api_client
 
 
 # ── TNV-01: Voice flow from startup ──────────────────────────────────────
 def test_tnv01_voice_flow_from_startup() -> None:
     """TNV-01: Voice flow from startup - System ready for voice after initialization."""
-    app = create_test_app()
-    client = TestClient(app)
+    client = api_client()
 
     # Create session
     session_response = client.post(
@@ -49,8 +46,7 @@ def test_tnv01_voice_flow_from_startup() -> None:
 # ── TNV-02: Context retention across sessions ────────────────────────────
 def test_tnv02_context_retention_across_sessions() -> None:
     """TNV-02: Context retention across sessions - Context preserved or reset appropriately."""
-    app = create_test_app()
-    client = TestClient(app)
+    client = api_client()
 
     # Create first session
     session1_response = client.post(
@@ -85,8 +81,7 @@ def test_tnv02_context_retention_across_sessions() -> None:
 # ── TUI-01: Voice status indicator ───────────────────────────────────────
 def test_tui01_voice_status_indicator() -> None:
     """TUI-01: Voice status indicator - Clear visual indicator when listening/speaking."""
-    app = create_test_app()
-    client = TestClient(app)
+    client = api_client()
 
     session_response = client.post(
         "/api/sessions",
@@ -111,8 +106,7 @@ def test_tui02_microphone_selection_ui() -> None:
     """TUI-02: Microphone selection UI - System uses selected microphone for STT."""
     # This test validates the API endpoints that handle microphone selection
     # In Phase 3, microphone management is configured at the system level
-    app = create_test_app()
-    client = TestClient(app)
+    client = api_client()
 
     session_response = client.post(
         "/api/sessions",
@@ -132,12 +126,10 @@ def test_tui02_microphone_selection_ui() -> None:
 # ── TUI-03: Volume/quality controls ──────────────────────────────────────
 def test_tui03_volume_quality_controls() -> None:
     """TUI-03: Volume/quality controls - Audio plays at correct volume."""
-    app = create_test_app()
     from jarvis.voice.tts import TextToSpeech
     mock_tts = MagicMock(spec=TextToSpeech)
 
-    app_with_tts = create_test_app(tts=mock_tts)
-    client = TestClient(app_with_tts)
+    client = api_client(tts=mock_tts)
 
     session_response = client.post(
         "/api/sessions",

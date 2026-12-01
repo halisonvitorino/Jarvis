@@ -40,3 +40,12 @@ node_modules/
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Frontend TanStack (jarvis/ui/tanstack)
+jarvis/ui/tanstack/node_modules/
+jarvis/ui/tanstack/.output/
+jarvis/ui/tanstack/.tanstack/
+jarvis/ui/tanstack/.wrangler/
+jarvis/ui/tanstack/dist/
+jarvis/ui/tanstack/*.log
+jarvis/ui/tanstack/bun.lock
