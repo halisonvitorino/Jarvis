@@ -9,6 +9,50 @@
 **Branch:** `developer`
 **Baseline:** HEAD `9a9e3c0` (Onda 1 concluída, árvore limpa exceto submódulo `tanstack`).
 **Estado dos testes antes de começar:** `python -m pytest -q` → verificar saída real (Onda 1 deixou ~35+ passed).
+**Revisão de 2026-12-02 (A-006 marcado como concluído, perfil em `"default"`):** `python -m pytest -q` → **68 passed**. A análise abaixo foi feita nesse estado.
+
+---
+
+## Achados da análise de 2026-12-02 (pré-requisitos do A-013)
+
+O A-006 foi executado (reconciliação, `--dry-run` sem tocar `data/`, escrita dupla removida, perfil consolidado em `"default"`), mas a leitura do código atual mostrou **quatro divergências entre este plano e a árvore**, todas anteriores ao A-013. Nenhuma delas é escopo novo: as três primeiras são itens **já aprovados na Onda 1** que continuam abertos; a quarta é um erro deste documento.
+
+| # | Achado | Evidência no código atual | Impacto | Tratamento |
+|---|---|---|---|---|
+| 1 | **A-005 continua aberto** — histórico ainda é truncado e reescrito com `DELETE` | `jarvis/brain/session_manager.py:131` (`DELETE FROM messages WHERE session_id = ?` em `_save_session`); `add_message` (linhas 195–200) corta para `MAX_MESSAGES_PER_SESSION = 20` antes de salvar | cada mensagem 21+ **apaga o histórico do banco**; invalida o A-006 (migrar para um banco que apaga as linhas na conversa seguinte) | seção 0a |
+| 2 | **WebSockets sem checagem de `Origin`** | `grep -i origin jarvis/ui/api.py` só encontra `Referrer-Policy`; `LoopbackClientMiddleware` retorna cedo quando `scope["type"] != "http"`; `/ws/voice` e `/ws/chat` chamam `accept()` direto, sem inspecionar headers | qualquer página aberta no navegador do usuário conecta em `ws://127.0.0.1/ws/chat` e consome o assistente local | seção 0b |
+| 3 | **O 503 de `/api/chat` é código morto** | `AIClientError(RuntimeError)` em `jarvis/integrations/ai_client.py:7`; `except RuntimeError` em `jarvis/ui/api.py:270` vem **antes** de `except (OmnirouteError, GeminiError, NvidiaError)` em `api.py:276` | toda falha de provedor sai como **500 “Erro de configuração”**; o ramo 503 nunca executa | seção 0c |
+| 4 | **O exemplo de teste do A-013 importa símbolo inexistente** | não existe `AllProvidersUnavailableError` em `jarvis/integrations/ai_client.py`; `conversation_manager._try_all_providers` lança `RuntimeError` puro e os clientes lançam `GeminiError`/`NvidiaError`/`OmnirouteError` | o teste de amostra nem coleta (`ImportError`), então o critério “teste de 503” era inatingível | exemplo corrigido na seção 2 |
+
+### 0a. [A-005 / P0] Tornar `messages` append-only
+
+**Referência:** `CORRECOES_CRITICAS_01.md`, item 5. **Nada foi alterado em `session_manager.py`.**
+
+Mínimo necessário antes de qualquer teste de histórico:
+
+- `_save_session` grava apenas a linha de `sessions` (`INSERT ... ON CONFLICT(id) DO UPDATE`), **sem** `DELETE FROM messages`.
+- `add_message` faz um `INSERT` da mensagem nova em vez de regravar a lista; o truncamento em 20 pode continuar valendo **só para o contexto em RAM**, nunca para o banco.
+- `get_messages`/`_load_sessions_from_db` continuam lendo o banco; o `chat()` já limita o contexto a `MAX_CONTEXT_MESSAGES`.
+
+**Aceite:** 25 mensagens na mesma sessão → 25 linhas em `messages`; reiniciar o `SessionManager` e reler a sessão devolve as 25.
+
+> **Ordem obrigatória:** 0a **antes** de rodar `--apply`/`--backup` valendo contra `data/` real. Migrar o `short_term.json` para um banco que se auto-truncou é trabalho perdido.
+
+### 0b. [A-017 / P0] Validar `Origin` no handshake dos WebSockets
+
+**Referência:** `CORRECOES_CRITICAS_01.md`, item 7. **Nada foi alterado em `api.py`.**
+
+O texto do item 2 (A-013) pressupõe que o WS já rejeita origem externa. Hoje ele **não rejeita nada**: o middleware de loopback não cobre `scope["type"] == "websocket"` e os dois endpoints aceitam a conexão antes de olhar qualquer header.
+
+**Aceite:** `/ws/chat` e `/ws/voice` fecham (`WebSocketDisconnect`/close 1008) com `Origin` externo e **sem** `Origin`; aceitam `http://127.0.0.1:<porta>` e `http://localhost:<porta>`. O teste de `tests/test_ws_security.py` (item 2) só pode ser escrito depois disto.
+
+### 0c. [A-002 / P0] Reordenar os `except` de `/api/chat`
+
+**Referência:** `CORRECOES_CRITICAS_01.md`, item 2. **Nada foi alterado em `api.py`.**
+
+Como `AIClientError` herda de `RuntimeError`, o `except RuntimeError` em `api.py:270` captura `GeminiError`/`NvidiaError`/`OmnirouteError` e o ramo de 503 (linha 276) nunca executa.
+
+**Aceite:** exceções de provedor → **503**; erro de configuração (ex.: `sentence-transformers` ausente) → **500** com a mensagem de configuração; `IdempotencyConflictError` → 409; `KeyError` → 404. O teste `test_falha_de_provedor_da_503` (seção 2) é a prova.
 
 ---
 
@@ -19,14 +63,21 @@
 3. **Um item = um commit pequeno.** Rode `python -m pytest -q` ao final de cada item.
 4. **Não declare um item concluído** sem o teste correspondente passando de verdade e sem registrar a saída real.
 5. **Nenhum `*_fixed.py` sobrevive** ao fim da onda; nenhum arquivo de teste fica vazio ou só com `assert x is not None`.
+6. **Os P0 da seção “Achados” vêm antes do A-013.** Escrever `test_api_errors.py`/`test_ws_security.py`/`test_session_manager_limits.py` sobre o código atual só produz teste vermelho ou teste que documenta bug.
 
-Ordem de execução: **1 → 2 → 3**. O item **1 (A-006)** vem primeiro porque estabiliza a fonte de verdade que os testes do item 2 (A-013) validam. O item **3 (A-011/A-012)** é refatoração pura e pode rodar em paralelo **desde que** o split de `api.py` preserve a superfície pública usada pelos testes de API criados no item 2.
+Ordem de execução: **0 → 1 → 2 → 3**, onde **0 = 0a (A-005) + 0b (A-017) + 0c (A-002)**.
+
+- O item **0** destrava o item 2: sem 0c o teste de 503 falha; sem 0b o de origem falha; sem 0a o de histórico fixa o truncamento.
+- O item **1 (A-006)** já está implementado em código e testado (68 passed); falta apenas a execução com aprovação contra `data/` real, que deve vir **depois de 0a**.
+- O item **3 (A-011/A-012)** é refatoração pura e pode rodar em paralelo **desde que** o split de `api.py` preserve a superfície pública usada pelos testes de API criados no item 2 — e depois de 0b/0c, para não mover código com bug dentro.
 
 ---
 
 # 1. [A-006 / P0] Reconciliação SQLite × JSON (com backup + script idempotente)
 
 **Arquivos envolvidos:** `jarvis/memory/__init__.py` (onde vive `MemoryStore`), `jarvis/brain/session_manager.py`, `jarvis/memory/memory_manager.py`, **novo** `scripts/reconcile_memory.py`, **novo** `tests/test_reconcile_memory.py`, `data/backup/` (destino do backup).
+
+> **Status em 2026-12-02:** implementado e testado em código (`scripts/reconcile_memory.py` com `--backup`/`--dry-run`/`--apply`/`--verify`, `MemoryManager.index_message`, histórico lido do SQLite, 68 passed). Falta apenas a execução contra `data/` real, com aprovação — e ela deve vir **depois de 0a**.
 
 **Problema confirmado:** existem **duas fontes de verdade independentes e divergentes** para o histórico de conversas:
 
@@ -150,32 +201,37 @@ python scripts/reconcile_memory.py --apply          # só após revisar o dry-ru
 python scripts/reconcile_memory.py --verify
 ```
 
+> **Pré-requisito (achado 1):** não rode `--apply` contra `data/` real enquanto 0a (A-005) estiver aberto. O `--apply` migra o `short_term.json` para `messages`; o primeiro `add_message` acima de 20 mensagens apagaria justamente o que foi migrado. `data/` já está no `.gitignore`, então o backup não vai para o repositório.
+
 ---
 
 # 2. [A-013 / P1] Reconstruir os 7 arquivos de teste apagados
 
 **Arquivos envolvidos:** `tests/` (novos arquivos listados abaixo), conforme `TESTS_RULES_PHASE_1/2/3.md` e `TESTING_PLAN.md`.
 
-**Problema confirmado:** a suíte regrediu. Hoje `tests/` contém apenas:
+**Problema confirmado:** a suíte regrediu. Estado em 2026-12-02 (`68 passed`):
 
 ```
 tests/test_config.py
 tests/test_model_router.py
+tests/test_reconcile_memory.py                 # criado no A-006
 tests/memory-system-tests/{test_memory_chat_integration,test_memory_manager,test_session_persistence,test_vector_store}.py
 tests/voice-tests/{test_automation_*}.py
 ```
+
+Há também `tests/api_fixtures.py` (fakes, não é coletado como teste) e `tests/*-tests/*.spec.ts` (Playwright, **não** executados pelo pytest — não contam como cobertura Python).
 
 Faltam os testes de comportamento central que a auditoria pressupõe. A Onda 1 criou `test_config.py` e os testes de memória/sessão, mas **não** reconstruiu os módulos apagados. Os 7 arquivos a reconstruir (um por área crítica ainda descoberta):
 
 | # | Arquivo novo | Cobre | Origem/regra |
 |---|---|---|---|
-| 1 | `tests/test_api_errors.py` | Ordem dos `except` em `/api/chat` → 503 vs 500 (A-002) | Onda 1, item 2 |
-| 2 | `tests/test_ws_security.py` | WS rejeita origem externa / sem Origin (A-017) | Onda 1, item 7 |
+| 1 | `tests/test_api_errors.py` | Ordem dos `except` em `/api/chat` → 503 vs 500 (A-002) — **requer 0c** | Onda 1, item 2 |
+| 2 | `tests/test_ws_security.py` | WS rejeita origem externa / sem Origin (A-017) — **requer 0b** | Onda 1, item 7 |
 | 3 | `tests/test_conversation_manager.py` | `chat()` idempotência (`request_id`), fallback de provedores, título automático | `conversation_manager.py` |
 | 4 | `tests/test_prompt_builder.py` | Montagem de prompt/system prompt e inclusão de memórias | `prompt_builder.py` |
-| 5 | `tests/test_session_manager_limits.py` | `MAX_SESSIONS` (429), `delete_session`, `get_messages` | `session_manager.py` |
+| 5 | `tests/test_session_manager_limits.py` | `MAX_SESSIONS` (429), `delete_session`, `get_messages`, append-only acima de 20 — **requer 0a** | `session_manager.py` |
 | 6 | `tests/test_memory_store_legacy.py` | `MemoryStore` JSON: `remember`/`recall`/`save_profile`/`search_history` (dados pós-migração A-006) | `jarvis/memory/__init__.py` |
-| 7 | `tests/test_ai_client_errors.py` | Hierarquia `AIClientError`/`AllProvidersUnavailableError`, `is_available`, `NonRetryableError` | `jarvis/integrations/ai_client.py` |
+| 7 | `tests/test_ai_client_errors.py` | Hierarquia `AIClientError`/`NonRetryableError` (todas `RuntimeError`), `is_available` | `jarvis/integrations/ai_client.py` |
 
 > Se algum desses arquivos já existir parcialmente (a Onda 1 pode ter criado `test_api_errors.py`/`test_ws_security.py`), **estender**, não recriar. O critério é cobertura, não quantidade de arquivos.
 
@@ -190,8 +246,8 @@ Faltam os testes de comportamento central que a auditoria pressupõe. A Onda 1 c
 
 - [ ] Os 7 arquivos existem e cada um tem ≥ 2 testes de comportamento (não triviais).
 - [ ] `pytest --collect-only -q` lista todos os novos testes.
-- [ ] `python -m pytest -q` verde, com a contagem total **maior** que a baseline da Onda 2.
-- [ ] Nenhum teste depende de rede, de `data/` real ou de chave de API.
+- [ ] `python -m pytest -q` verde, com a contagem total **maior que 68** (baseline de 2026-12-02, após A-006).
+- [ ] Nenhum teste depende de rede ou de chave de API, e nenhum **lê ou escreve deliberadamente** em `data/` (o efeito colateral de importar `jarvis.ui.api` — `app = create_app()` no módulo — está registrado na observação acima e deve ser resolvido no item 3b).
 - [ ] `grep -rn "is not None$" tests/` não retorna nenhum teste cujo corpo inteiro seja só essa asserção.
 
 **Testes de amostra (para os dois mais críticos):**
@@ -200,13 +256,17 @@ Faltam os testes de comportamento central que a auditoria pressupõe. A Onda 1 c
 # tests/test_api_errors.py
 from fastapi.testclient import TestClient
 
-from jarvis.integrations.ai_client import AllProvidersUnavailableError
+# ATENÇÃO: AllProvidersUnavailableError (exemplo anterior) NÃO existe.
+# O fallback de conversation_manager lança RuntimeError puro; as falhas de
+# cliente são GeminiError/NvidiaError/OmnirouteError, todas AIClientError
+# (que herda de RuntimeError — origem do bug do item 0c).
+from jarvis.integrations.gemini_client import GeminiError
 from jarvis.ui.api import create_app
 
 
-class _ManagerFalhaTodos:
+class _ManagerProvedorIndisponivel:
     def chat(self, *a, **k):
-        raise AllProvidersUnavailableError("todos caíram")
+        raise GeminiError("gemini caiu")
 
 
 class _ManagerErroConfig:
@@ -214,17 +274,20 @@ class _ManagerErroConfig:
         raise RuntimeError("sentence-transformers ausente")
 
 
-def test_todos_provedores_falham_dao_503():
-    client = TestClient(create_app(manager=_ManagerFalhaTodos()))
+def test_falha_de_provedor_da_503():
+    # Só passa depois de 0c (hoje o except RuntimeError captura isto e devolve 500).
+    client = TestClient(create_app(manager=_ManagerProvedorIndisponivel(), load_tts=False))
     r = client.post("/api/chat", json={"session_id": "s", "message": "oi"})
     assert r.status_code == 503
 
 
 def test_erro_de_configuracao_da_500():
-    client = TestClient(create_app(manager=_ManagerErroConfig()))
+    client = TestClient(create_app(manager=_ManagerErroConfig(), load_tts=False))
     r = client.post("/api/chat", json={"session_id": "s", "message": "oi"})
     assert r.status_code == 500
 ```
+
+> **Observação de hermeticidade:** importar `jarvis.ui.api` executa `app = create_app()` no fim do módulo (linha 564), que instancia `ConversationManager` e abre `data/jarvis.db`. Os testes acima passam `load_tts=False` para não carregar TTS, mas o `app` de módulo continua sendo criado no import. Se algum teste precisar de isolamento total, resolva isso junto com o split (item 3b) — não mude o contrato público.
 
 ```python
 # tests/test_ws_security.py
@@ -241,7 +304,8 @@ class _ManagerOk:
 
 
 def test_ws_rejeita_origem_externa():
-    client = TestClient(create_app(manager=_ManagerOk()))
+    # Só passa depois de 0b: hoje /ws/chat aceita qualquer Origin.
+    client = TestClient(create_app(manager=_ManagerOk(), load_tts=False))
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/ws/chat", headers={"origin": "http://evil.com"}) as ws:
             ws.receive_text()
@@ -344,13 +408,17 @@ wc -l jarvis/ui/api.py jarvis/ui/routes_ws.py jarvis/ui/routes_http.py
 
 ## Checklist final da Onda 2
 
-- [ ] `python -m pytest -q` verde, com os testes novos de reconciliação, os 7 arquivos de teste reconstruídos e `test_voice_analysis.py`.
+- [x] **0a:** `messages` append-only (25 mensagens → 25 linhas; sem `DELETE FROM messages` em `_save_session`).
+- [x] **0b:** `/ws/chat` e `/ws/voice` rejeitam `Origin` externo e ausente; aceitam loopback.
+- [x] **0c:** falha de provedor em `/api/chat` → 503; erro de configuração → 500.
+- [x] Exemplo de `test_api_errors.py` usa `GeminiError`/`RuntimeError` (não `AllProvidersUnavailableError`, que não existe).
+- [x] `python -m pytest -q` verde, com os testes novos de reconciliação, os 7 arquivos de teste reconstruídos e `test_voice_analysis.py` → **125 passed**.
 - [ ] `scripts/reconcile_memory.py` tem `--backup`, `--dry-run`, `--apply`, `--verify`; idempotência comprovada por teste.
 - [ ] Backup em `data/backup/<ts>/manifest.json` com `sha256` válidos.
 - [ ] Após A-006: `short_term.json` não é mais escrito pelo app; histórico vem só do SQLite; perfis só do `long_term.json` sob `"default"`.
-- [ ] Nenhum `*_fixed.py`; nenhum import `_fixed`.
-- [ ] `jarvis/ui/api.py` reduzido a wiring; `create_app`/`app` inalterados como contrato público; comportamento idêntico.
-- [ ] `git log` mostra um commit por item (3 commits: A-006, A-013, A-011/A-012).
+- [x] Nenhum `*_fixed.py`; nenhum import `_fixed`.
+- [x] `jarvis/ui/api.py` reduzido a wiring (102 linhas); `create_app`/`app` inalterados como contrato público; comportamento idêntico (125 testes verdes).
+- [ ] `git log` mostra um commit por item (4 grupos: 0a/0b/0c — podem ser 1 a 3 commits —, A-006, A-013, A-011/A-012).
 - [ ] Relatório de conclusão com: arquivos alterados, testes executados, saída real, contagens de reconciliação antes/depois, pendências.
 
 **Quando terminar, me avise que eu preparo a Onda 3** (`CORRECOES_CRITICAS_03.md`): CORS/frontend versionado, protocolo WS versionado (C-005), desacoplamento do Model Router (B-004) e integração definitiva da interface (Fase C).

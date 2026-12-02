@@ -18,6 +18,7 @@ from jarvis.integrations.nvidia_client import NvidiaClient, NvidiaError
 from jarvis.integrations.ollama_client import OllamaClient, OllamaError
 from jarvis.integrations.ollama_client import OmnirouteClient, OmnirouteError
 from jarvis.memory import MemoryManager
+from jarvis.memory.memory_manager import PROFILE_KEY
 
 logger = get_logger(__name__)
 MAX_CONTEXT_MESSAGES = 20
@@ -78,7 +79,7 @@ class ConversationManager:
             base_url=self.settings.ollama_base_url,
             model=self.settings.ollama_model,
         )
-        self.memory_manager = MemoryManager()
+        self.memory_manager = MemoryManager(session_manager=self.session_manager)
 
         # Registrar provedores e suas excecoes especificas
         self._provider_clients = {
@@ -284,15 +285,13 @@ class ConversationManager:
                 session.title = message.strip().splitlines()[0][:60]
             self.add_message(session_id, "user", message)
             self.add_message(session_id, "assistant", response)
-            # Persistir interações na memória de longo prazo
+            # Indexar no vetor; o histórico já está no SQLite (A-006)
             try:
-                self.memory_manager.update_session_memory(session_key, "user", message)
-                self.memory_manager.update_session_memory(
-                    session_key, "assistant", response
-                )
+                self.memory_manager.index_message(session_key, "user", message)
+                self.memory_manager.index_message(session_key, "assistant", response)
             except Exception as exc:  # pylint: disable=broad-except
                 logger.warning(
-                    "Falha ao persistir interação na memória: %s", exc
+                    "Falha ao indexar interação na memória: %s", exc
                 )
             # Extrair e armazenar informações de perfil quando apropriado (JARVIS-A-012)
             try:
@@ -319,11 +318,13 @@ class ConversationManager:
         """Extrai informações de perfil (nome, preferências) da mensagem do usuário.
 
         Usa padrões simples para detectar declarações de nome e preferências,
-        salvando-as como perfil de longo prazo do usuário.
+        salvando-as no perfil de longo prazo único (``PROFILE_KEY``). O perfil
+        pertence ao usuário, não à sessão: gravar por ``session_id`` fazia uma
+        sessão nova perder o nome e desfazia a consolidação da reconciliação.
 
         Args:
             message: Mensagem do usuário
-            session_key: Identificador da sessão
+            session_key: Identificador da sessão (apenas para log)
         """
         import re
 
@@ -361,7 +362,7 @@ class ConversationManager:
 
         if profile_updates:
             try:
-                existing = self.memory_manager.get_user_profile(session_key)
+                existing = self.memory_manager.get_user_profile(PROFILE_KEY)
                 merged: dict[str, Any] = dict(existing)
                 for key, values in profile_updates.items():
                     current = merged.get(key, [])
@@ -369,9 +370,12 @@ class ConversationManager:
                         merged[key] = list(dict.fromkeys([*current, *values]))
                     else:
                         merged[key] = values
-                self.memory_manager.save_user_profile(session_key, merged)
+                self.memory_manager.save_user_profile(PROFILE_KEY, merged)
                 logger.debug(
-                    "Perfil atualizado para sessão %s: %s", session_key, profile_updates
+                    "Perfil ('%s') atualizado na sessão %s: %s",
+                    PROFILE_KEY,
+                    session_key,
+                    profile_updates,
                 )
             except Exception as exc:
                 logger.debug("Falha ao salvar perfil: %s", exc)

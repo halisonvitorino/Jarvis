@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional, List
+from uuid import uuid4
 
 from jarvis.memory import MemoryStore
 from jarvis.core.config import PROJECT_ROOT
@@ -23,6 +24,11 @@ from jarvis.core.config import get_settings
 from jarvis.memory.vector_store import vector_store
 
 logger = logging.getLogger(__name__)
+
+# Chave única do perfil de longo prazo. O perfil é do usuário, não da sessão:
+# gravar por ``session_id`` fazia cada sessão nova "esquecer" o nome (A-008) e
+# desfazia a consolidação feita por ``scripts/reconcile_memory.py``.
+PROFILE_KEY = "default"
 
 # Embedding model loaded lazily to avoid heavy import at startup
 _embedding_model = None
@@ -32,11 +38,17 @@ class MemoryManager:
     """Facade for MemoryStore integration with ConversationManager."""
 
     def __init__(
-        self, storage_dir: Optional[str] = None, chroma_db_path: Optional[str] = None
+        self,
+        storage_dir: Optional[str] = None,
+        chroma_db_path: Optional[str] = None,
+        session_manager: Any = None,
     ) -> None:
         self.memory = MemoryStore(storage_dir)
         # Usa o singleton VectorStore para evitar múltiplas instâncias ChromaDB
         self.vs = vector_store
+        # Fonte de verdade do histórico (A-006): SQLite via SessionManager.
+        # Injetado pelo ConversationManager; sem ele, o histórico é vazio.
+        self.session_manager = session_manager
         logger.info(
             "MemoryManager initialized with storage at %s and shared VectorStore at %s",
             self.memory.storage_dir,
@@ -44,7 +56,19 @@ class MemoryManager:
         )
 
     def update_session_memory(self, session_id: str, role: str, content: str) -> dict[str, str]:
-        """Register a new message in session memory.
+        """[legacy] Indexa uma mensagem no vetor.
+
+        Deprecated: o histórico é persistido apenas pelo ``SessionManager``. Este
+        método não grava mais em ``short_term.json`` (A-006); use
+        :meth:`index_message`.
+        """
+        return self.index_message(session_id, role, content)
+
+    def index_message(self, session_id: str, role: str, content: str) -> dict[str, str]:
+        """Indexa uma mensagem no vetor sem gravar histórico em JSON.
+
+        O histórico fica no SQLite (``SessionManager``); o vetor é um índice
+        derivado e reconstruível. Falha de embedding não derruba o chat.
 
         Args:
             session_id: Unique session identifier
@@ -52,15 +76,34 @@ class MemoryManager:
             content: Message content
 
         Returns:
-            dict with role and content that was stored
+            dict with role and content that was offered for indexing
         """
+        entry = {"role": role, "content": content}
         try:
-            entry = self.memory.remember(session_id, role, content)
-            logger.debug("Memory updated for session %s", session_id)
-            return entry
+            embedding = self._create_embedding(content)
+            self.vs.add_items(
+                ids=[str(uuid4())],
+                embeddings=[embedding],
+                metadatas=[{"session_id": str(session_id), "role": role}],
+                documents=[content],
+            )
+            logger.debug("Message indexed for session %s", session_id)
         except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to update memory for session %s: %s", session_id, exc)
-            raise
+            logger.warning(
+                "Falha ao indexar mensagem da sessão %s (histórico segue no SQLite): %s",
+                session_id,
+                exc,
+            )
+        return entry
+
+    def _history(self, session_id: str) -> list[Any]:
+        """Mensagens da sessão vindas do SQLite (fonte de verdade)."""
+        if self.session_manager is None:
+            return []
+        try:
+            return list(self.session_manager.get_messages(str(session_id)))
+        except KeyError:
+            return []
 
     def recall_session(self, session_id: str) -> list[str]:
         """Retrieve all message contents for a session.
@@ -72,23 +115,26 @@ class MemoryManager:
             List of message contents in chronological order
         """
         try:
-            contents = self.memory.recall(session_id)
+            contents = [str(message.content) for message in self._history(session_id)]
             logger.debug("Recalled %d messages for session %s", len(contents), session_id)
             return contents
         except Exception as exc:  # pylint: disable=broad-except
             logger.error("Failed to recall memory for session %s: %s", session_id, exc)
             raise
 
-    def save_user_profile(self, profile_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Persist user profile data.
+    def save_user_profile(
+        self, profile_name: str = PROFILE_KEY, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Persist user profile data under the single long-term profile.
 
         Args:
-            profile_name: Identifier for the profile
+            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
             payload: Dictionary of profile attributes
 
         Returns:
             Merged profile dictionary
         """
+        payload = payload or {}
         try:
             profile = self.memory.save_profile(profile_name, payload)
             logger.info("User profile '%s' saved with %d keys", profile_name, len(payload))
@@ -97,11 +143,11 @@ class MemoryManager:
             logger.error("Failed to save user profile '%s': %s", profile_name, exc)
             raise
 
-    def get_user_profile(self, profile_name: str) -> dict[str, Any]:
-        """Retrieve a user profile.
+    def get_user_profile(self, profile_name: str = PROFILE_KEY) -> dict[str, Any]:
+        """Retrieve the long-term user profile.
 
         Args:
-            profile_name: Identifier for the profile
+            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
 
         Returns:
             Profile dictionary (empty if not found)
@@ -125,7 +171,14 @@ class MemoryManager:
             List of matching message contents
         """
         try:
-            results = self.memory.search_history(session_id, query)
+            query_lower = str(query).strip().lower()
+            if not query_lower:
+                return []
+            results = [
+                str(message.content)
+                for message in self._history(session_id)
+                if query_lower in str(message.content).lower()
+            ]
             logger.debug("Found %d matches for query '%s' in session %s", len(results), query, session_id)
             return results
         except Exception as exc:  # pylint: disable=broad-except
@@ -142,7 +195,10 @@ class MemoryManager:
             Newline-joined string of "role: content" entries
         """
         try:
-            summary = self.memory.get_context_summary(session_id)
+            summary = "\n".join(
+                f"{message.role}: {message.content}"
+                for message in self._history(session_id)
+            )
             logger.debug("Generated context summary for session %s (length %d chars)", session_id, len(summary))
             return summary
         except Exception as exc:  # pylint: disable=broad-except

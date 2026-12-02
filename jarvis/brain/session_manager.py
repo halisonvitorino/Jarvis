@@ -11,6 +11,8 @@ from jarvis.core.config import PROJECT_ROOT
 from jarvis.database.connection import open_connection
 
 MAX_SESSIONS = 50
+# [legacy] O contexto enviado ao modelo já é limitado por ``MAX_CONTEXT_MESSAGES``
+# no ConversationManager. O banco é append-only: este limite NÃO trunca mais nada.
 MAX_MESSAGES_PER_SESSION = 20
 
 
@@ -114,38 +116,46 @@ class SessionManager:
                 self._sessions[session_id] = session
 
     def _save_session(self, session: ChatSession) -> None:
-        """Persiste uma sessão no banco de dados."""
+        """Grava apenas os dados da sessão (nunca as mensagens).
+
+        As mensagens são append-only (A-005): quem escreve é ``_insert_message``.
+        """
         with open_connection(self.database_path) as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO sessions (id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    session.id,
-                    session.title,
-                    session.created_at.isoformat(),
-                    session.updated_at.isoformat(),
-                ),
-            )
-            conn.execute("DELETE FROM messages WHERE session_id = ?", (session.id,))
-            for msg in session.messages:
-                conn.execute(
-                    """
-                    INSERT INTO messages (session_id, role, content, created_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        session.id,
-                        msg.role,
-                        msg.content,
-                        msg.created_at.isoformat(),
-                    ),
-                )
+            self._upsert_session(conn, session)
             conn.commit()
+
+    @staticmethod
+    def _upsert_session(conn: sqlite3.Connection, session: ChatSession) -> None:
+        conn.execute(
+            """
+            INSERT INTO sessions (id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                updated_at = excluded.updated_at
+            """,
+            (
+                session.id,
+                session.title,
+                session.created_at.isoformat(),
+                session.updated_at.isoformat(),
+            ),
+        )
+
+    @staticmethod
+    def _insert_message(conn: sqlite3.Connection, message: ChatMessage, session_id: str) -> None:
+        conn.execute(
+            """
+            INSERT INTO messages (session_id, role, content, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (session_id, message.role, message.content, message.created_at.isoformat()),
+        )
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         with self._sessions_lock:
+            # MAX_SESSIONS limita as sessões abertas nesta execução, não o
+            # histórico persistido (o banco guarda conversas antigas de propósito).
             if len(self._sessions) >= MAX_SESSIONS:
                 raise SessionLimitError("Limite de conversas atingido. Reinicie o serviço local.")
             session = ChatSession(id=str(uuid4()), title=title)
@@ -193,13 +203,15 @@ class SessionManager:
             )
 
     def add_message(self, session_id: str, role: str, content: str) -> ChatMessage:
+        """Acrescenta uma mensagem sem reescrever nem apagar o histórico (A-005)."""
         session = self.get_session(session_id)
         message = ChatMessage(role=role, content=content)
         session.messages.append(message)
-        if len(session.messages) > MAX_MESSAGES_PER_SESSION:
-            session.messages = session.messages[-MAX_MESSAGES_PER_SESSION:]
         session.updated_at = datetime.now(timezone.utc)
-        self._save_session(session)
+        with open_connection(self.database_path) as conn:
+            self._upsert_session(conn, session)
+            self._insert_message(conn, message, session.id)
+            conn.commit()
         return message
 
     def get_messages(self, session_id: str) -> list[ChatMessage]:

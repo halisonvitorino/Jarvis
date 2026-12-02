@@ -50,3 +50,38 @@ The user needs to decide which approach to take:
 
 ---
 *Task paused at user request. Please provide guidance on which testing approach to follow.*
+
+---
+
+# Matriz dos testes Python (Onda 2 — A-013)
+
+Executados por `python -m pytest -q` (baseline após A-013: **125 passed**).
+Nenhum deles usa rede, chave de API ou lê/escreve dados reais: banco, memória e
+vetor são temporários/fakes.
+
+| Arquivo | Área | O que trava (regressão que impede) |
+|---|---|---|
+| `tests/test_config.py` | `jarvis/core/config.py` | Carregamento/validação de settings e defaults |
+| `tests/test_model_router.py` | `jarvis/brain/model_router.py` | Escolha de modelo e ordem de provedores |
+| `tests/test_reconcile_memory.py` | `scripts/reconcile_memory.py` | Backup com sha256, dry-run sem escrita, idempotência, consolidação de perfis |
+| `tests/test_api_errors.py` | `jarvis/ui` (rotas + middlewares) | 503/500/409/404/429/422, 413 de corpo, 403 de loopback, CSP/headers, app lazy |
+| `tests/test_ws_security.py` | `jarvis/ui/routes_ws.py` | WS rejeita `Origin` externo/ausente; aceita loopback; estado de voz |
+| `tests/test_conversation_manager.py` | `jarvis/brain/conversation_manager.py` | Idempotência por `request_id`, fallback de provedores, título automático, invariante A-006 |
+| `tests/test_session_manager_limits.py` | `jarvis/brain/session_manager.py` | `MAX_SESSIONS` (429), append-only acima de 20, `delete_session`, `get_messages` |
+| `tests/test_ai_client_errors.py` | `jarvis/integrations/ai_client.py` | Hierarquia `AIClientError ⊂ RuntimeError`, `is_available`, health check |
+| `tests/test_memory_store_legacy.py` | `jarvis/memory/__init__.py` | Contrato JSON legado do histórico + merge do perfil `"default"` |
+| `tests/test_prompt_builder.py` | `jarvis/brain/prompt_builder.py` | Formato do prompt e linha de memórias relevantes |
+| `tests/test_voice_analysis.py` | `jarvis/ui/voice_analysis.py` | RMS e 16 bandas reais em 0..1 |
+| `tests/memory-system-tests/test_memory_manager.py` | `jarvis/memory/memory_manager.py` | Histórico lido do SQLite, `index_message` sem JSON, perfil `"default"` |
+| `tests/memory-system-tests/test_memory_chat_integration.py` | chat + memória | Perfil sobrevive a sessão nova; histórico/vetor isolados por sessão |
+| `tests/memory-system-tests/test_session_persistence.py` | `SessionManager` | Persistência entre instâncias, ordem e isolamento |
+| `tests/memory-system-tests/test_vector_store.py` | `jarvis/memory/vector_store.py` | Indexação e busca vetorial |
+| `tests/voice-tests/test_automation_*.py` | `jarvis/automation` + API | Fluxos de automação/voice contra a API local |
+
+**Não contam como cobertura Python:** `tests/**/*.spec.ts` (Playwright, rodados
+por `npx playwright test`, servidor iniciado via `tests.api_fixtures:create_test_app`)
+e `tests/api_fixtures.py` (módulo de fakes, não é arquivo de teste).
+
+**Regra para a próxima onda:** nenhum desses arquivos pode ser apagado sem
+substituição equivalente; `pytest --collect-only -q` deve continuar listando ≥ 125
+testes e nenhum teste pode ter corpo só com `assert x is not None`.

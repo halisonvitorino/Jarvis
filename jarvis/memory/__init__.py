@@ -5,6 +5,7 @@ Inclui busca vetorial semântica via ChromaDB (ajuste Phase 2).
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -73,7 +74,9 @@ class MemoryStore:
         return dict(merged)
 
     def get_profile(self, profile_name: str) -> dict[str, Any]:
-        return dict(self._profiles.get(str(profile_name), {}))
+        # Cópia profunda: mutar o retorno não pode alterar o estado em memória
+        # (que seria persistido na próxima gravação).
+        return copy.deepcopy(self._profiles.get(str(profile_name), {}))
 
     def search_history(self, session_id: str, query: str) -> list[str]:
         session_memory = self._sessions.get(str(session_id), [])

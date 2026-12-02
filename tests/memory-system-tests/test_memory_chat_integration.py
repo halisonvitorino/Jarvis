@@ -8,15 +8,37 @@ import pytest
 
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.brain.session_manager import SessionManager
+from jarvis.memory.memory_manager import PROFILE_KEY, MemoryManager
+
+
+class _FakeVectorStore:
+    """Evita tocar no ChromaDB real (data/chroma) durante os testes."""
+
+    def __init__(self) -> None:
+        self.items: list[dict] = []
+
+    def add_items(self, ids, embeddings, metadatas, documents=None) -> None:
+        self.items.append({"ids": ids, "metadatas": metadatas, "documents": documents})
+
+    def search(self, query_embedding, n_results: int = 5, session_id=None) -> dict:
+        return {"documents": [[]]}
 
 
 @pytest.fixture
-def conversation_manager_with_mock(tmp_path):
-    """Cria um ConversationManager com modelo mockado e sessão temporária."""
+def conversation_manager_with_mock(tmp_path, monkeypatch):
+    """Cria um ConversationManager com modelo mockado e armazenamento temporário."""
     db_path = tmp_path / "test_integration.db"
     session_manager = SessionManager(database_path=db_path)
     cm = ConversationManager()
     cm.session_manager = session_manager
+
+    # Memória em diretório temporário, histórico vindo do SQLite e vetor falso.
+    memory_manager = MemoryManager(
+        storage_dir=str(tmp_path / "memory"), session_manager=session_manager
+    )
+    memory_manager.vs = _FakeVectorStore()
+    monkeypatch.setattr(memory_manager, "_create_embedding", lambda text: [0.1, 0.2])
+    cm.memory_manager = memory_manager
 
     # Mock do modelo para retorno determinístico
     mock_response = "Resposta baseada no contexto"
@@ -48,8 +70,8 @@ def test_memory_influences_chat_response(
     user_messages = [m for m in session_recovered.messages if m.role == "user"]
     assert any("Carlos" in m.content for m in user_messages)
 
-    # Verificar que o perfil foi extraído e salvo
-    profile = cm.memory_manager.get_user_profile(session.id)
+    # Verificar que o perfil foi extraído e salvo na chave única
+    profile = cm.memory_manager.get_user_profile(PROFILE_KEY)
     assert "nome" in profile
     assert "Carlos" in profile["nome"]
 
@@ -65,21 +87,43 @@ def test_interactions_persisted_to_memory(
 
     cm.chat(session_id, "Gosto de programação em Python")
 
-    # Verificar que a interação foi salva na MemoryStore
+    # O histórico vem do SQLite, e short_term.json não é mais escrito (A-006).
     contents = cm.memory_manager.recall_session(session_id)
     assert any("Gosto de programação em Python" in c for c in contents)
+    assert not (cm.memory_manager.memory.storage_dir / "short_term.json").exists()
 
     # Verificar que o perfil foi extraído
-    profile = cm.memory_manager.get_user_profile(session_id)
+    profile = cm.memory_manager.get_user_profile(PROFILE_KEY)
     assert "preferencias" in profile
     # Regex captura a frase completa após "gosto de"
     assert any("programação em python" in p.lower() for p in profile["preferencias"])
 
 
+def test_profile_survives_new_session(
+    conversation_manager_with_mock, tmp_path
+) -> None:
+    """O perfil é do usuário: uma sessão nova continua sabendo o nome."""
+    cm, sm = conversation_manager_with_mock
+
+    s1 = sm.create_session("Sessão A")
+    cm.chat(s1.id, "Meu nome é Carlos")
+
+    profile = cm.memory_manager.get_user_profile(PROFILE_KEY)
+    assert profile["nome"] == ["Carlos"]
+
+    # Sessão nova (id diferente) recupera o mesmo perfil.
+    s2 = sm.create_session("Sessão B")
+    cm.chat(s2.id, "Qual é meu nome?")
+
+    assert cm.memory_manager.get_user_profile(PROFILE_KEY)["nome"] == ["Carlos"]
+    # E nenhum perfil foi gravado com o id da sessão.
+    assert cm.memory_manager.memory._profiles == {PROFILE_KEY: {"nome": ["Carlos"]}}
+
+
 def test_session_isolation_in_chat(
     conversation_manager_with_mock, tmp_path
 ) -> None:
-    """Uma sessão não deve acessar dados de outra."""
+    """Perfil é global; histórico e índice vetorial continuam isolados por sessão."""
     cm, sm = conversation_manager_with_mock
 
     s1 = sm.create_session("Sessão A")
@@ -88,13 +132,22 @@ def test_session_isolation_in_chat(
     cm.chat(s1.id, "Meu nome é Alice")
     cm.chat(s2.id, "Meu nome é Bob")
 
-    profile_a = cm.memory_manager.get_user_profile(s1.id)
-    profile_b = cm.memory_manager.get_user_profile(s2.id)
+    # Perfil de longo prazo é único e acumula o que foi dito nas duas sessões.
+    profile = cm.memory_manager.get_user_profile(PROFILE_KEY)
+    assert profile["nome"] == ["Alice", "Bob"]
 
-    assert "Alice" in profile_a.get("nome", [])
-    assert "Bob" in profile_b.get("nome", [])
-    assert "Alice" not in profile_b.get("nome", [])
-    assert "Bob" not in profile_a.get("nome", [])
+    # Histórico (SQLite) não vaza entre sessões.
+    assert any("Alice" in c for c in cm.memory_manager.recall_session(s1.id))
+    assert all("Bob" not in c for c in cm.memory_manager.recall_session(s1.id))
+    assert all("Alice" not in c for c in cm.memory_manager.recall_session(s2.id))
+
+    # O índice vetorial guarda o session_id de cada mensagem (sem cruzar sessões).
+    metadatas = [
+        metadata
+        for item in cm.memory_manager.vs.items
+        for metadata in item["metadatas"]
+    ]
+    assert {m["session_id"] for m in metadatas} == {s1.id, s2.id}
 
 
 def test_semantic_search_used_in_chat(
