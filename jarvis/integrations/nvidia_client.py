@@ -8,7 +8,12 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-from jarvis.integrations.ai_client import AIClient, AIClientError
+from jarvis.integrations.ai_client import (
+    AIClient,
+    AIClientError,
+    iter_sse_payloads,
+    openai_sse_delta,
+)
 
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB máximo
 MAX_GENERATED_TOKENS = 16384
@@ -126,6 +131,61 @@ class NvidiaClient(AIClient):
             raise NvidiaError("A NVIDIA retornou uma resposta vazia.")
 
         return text.strip()
+
+    def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ):
+        """Transmite a resposta da NVIDIA em deltas via SSE (C-006)."""
+        if not self.api_key:
+            raise NvidiaError(
+                "Chave API da NVIDIA não configurada. "
+                "Defina a variável de ambiente NVIDIA_API_KEY ou "
+                "configure JARVIS_NVIDIA_API_KEY no .env"
+            )
+
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
+        payload: dict[str, Any] = {
+            "model": model or self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=60) as response:
+                for chunk in iter_sse_payloads(response):
+                    delta = openai_sse_delta(chunk)
+                    if delta:
+                        yield delta
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode("utf-8")[:200]
+            raise NvidiaError(
+                f"A solicitação à NVIDIA falhou (HTTP {e.code}): {error_body}"
+            ) from e
+        except urllib.error.URLError as e:
+            raise NvidiaError(f"Erro de conexão à NVIDIA: {e}") from e
 
     def is_available(self) -> bool:
         """Verifica se a chave API da NVIDIA está configurada."""

@@ -75,9 +75,13 @@ def test_ws_voice_aceita_origem_local_e_responde_estado(make_client) -> None:
     client = make_client(_app())
 
     with _conectar(client, "/ws/voice", {"origin": ORIGEM_LOCAL}) as ws:
-        ws.send_text(json.dumps({"audio": [0.0] * 512}))
+        # Protocolo v1 (C-005): o handshake começa com ``hello``.
+        assert json.loads(ws.receive_text())["type"] == "hello"
+        ws.send_text(json.dumps({"v": 1, "type": "audio", "audio": [0.0] * 512}))
         estado = json.loads(ws.receive_text())
 
-    assert set(estado) == {"volume", "bands", "speaking", "thinking"}
+    assert estado["v"] == 1
+    assert estado["type"] == "audio"
+    assert {"rms", "bands", "speaking", "thinking"} <= set(estado)
     assert len(estado["bands"]) == 16
-    assert 0.0 <= estado["volume"] <= 1.0
+    assert 0.0 <= estado["rms"] <= 1.0

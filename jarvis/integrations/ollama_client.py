@@ -6,7 +6,12 @@ import urllib.error as error
 import urllib.request as request
 from typing import Any
 
-from jarvis.integrations.ai_client import AIClient, AIClientError
+from jarvis.integrations.ai_client import (
+    AIClient,
+    AIClientError,
+    iter_sse_payloads,
+    openai_sse_delta,
+)
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_GENERATED_TOKENS = 2048
@@ -207,6 +212,44 @@ class OmnirouteClient(AIClient):
         if not isinstance(text, str) or not text.strip():
             raise OmnirouteError("O Omniroute retornou uma resposta vazia.")
         return text.strip()
+
+    def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ):
+        """Transmite a resposta do Omniroute em deltas via SSE (C-006)."""
+        payload: dict[str, Any] = {
+            "model": model or self.model or "default",
+            "prompt": prompt,
+            "system": system_prompt,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        req = request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+
+        try:
+            with request.urlopen(req, timeout=60) as response:
+                for chunk in iter_sse_payloads(response):
+                    delta = openai_sse_delta(chunk)
+                    if delta:
+                        yield delta
+        except (error.URLError, OSError) as exc:
+            raise OmnirouteError("A solicitação ao Omniroute falhou.") from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Omniroute está configurada."""

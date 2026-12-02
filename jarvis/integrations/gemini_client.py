@@ -8,7 +8,12 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-from jarvis.integrations.ai_client import AIClient, AIClientError, NonRetryableError
+from jarvis.integrations.ai_client import (
+    AIClient,
+    AIClientError,
+    NonRetryableError,
+    iter_sse_payloads,
+)
 
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB máximo
 MAX_GENERATED_TOKENS = 2048
@@ -59,24 +64,9 @@ class GeminiClient(AIClient):
                 "configure JARVIS_GEMINI_API_KEY no .env"
             )
 
-        # Construir o conteúdo da mensagem
-        contents = []
-
-        # Adicionar prompt do sistema se fornecido
-        if system_prompt:
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [{"text": system_prompt}],
-                }
-            )
-
-        # Adicionar mensagem do usuário
-        contents.append({"role": "user", "parts": [{"text": prompt}]})
-
         # Construir o payload
         payload = {
-            "contents": contents,
+            "contents": self._build_contents(prompt, system_prompt),
         }
 
         # Construir a URL da API
@@ -139,6 +129,83 @@ class GeminiClient(AIClient):
             raise GeminiError("O Gemini retornou uma resposta vazia.")
 
         return text.strip()
+
+    @staticmethod
+    def _build_contents(prompt: str, system_prompt: str | None) -> list[dict]:
+        """Monta ``contents`` no formato do Gemini (sistema + usuário)."""
+        contents: list[dict] = []
+        if system_prompt:
+            contents.append(
+                {
+                    "role": "user",
+                    "parts": [{"text": system_prompt}],
+                }
+            )
+        contents.append({"role": "user", "parts": [{"text": prompt}]})
+        return contents
+
+    @staticmethod
+    def _stream_delta(payload: dict[str, Any]) -> str:
+        """Extrai o delta de texto de um chunk SSE do Gemini."""
+        try:
+            parts = payload["candidates"][0]["content"]["parts"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+        if not isinstance(parts, list) or not parts:
+            return ""
+        text = parts[0].get("text") if isinstance(parts[0], dict) else None
+        return text if isinstance(text, str) else ""
+
+    def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ):
+        """Transmite a resposta do Gemini em deltas (C-006).
+
+        Usa ``streamGenerateContent?alt=sse``; o restante do contrato é igual
+        a ``generate``. Erros HTTP seguem a mesma classificação.
+        """
+        if not self.api_key:
+            raise GeminiError(
+                "Chave API do Gemini não configurada. "
+                "Defina a variável de ambiente GEMINI_API_KEY ou "
+                "configure JARVIS_GEMINI_API_KEY no .env"
+            )
+
+        payload = {"contents": self._build_contents(prompt, system_prompt)}
+        url = (
+            f"{self.base_url}/models/{self.model}:streamGenerateContent"
+            f"?alt=sse&key={self.api_key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=60) as response:
+                for chunk in iter_sse_payloads(response):
+                    delta = self._stream_delta(chunk)
+                    if delta:
+                        yield delta
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode("utf-8")[:200]
+            if e.code == 429:
+                raise NonRetryableError(
+                    f"Quota do Gemini excedida (HTTP 429): {error_body}"
+                ) from e
+            raise GeminiError(
+                f"A solicitação ao Gemini falhou (HTTP {e.code}): {error_body}"
+            ) from e
+        except urllib.error.URLError as e:
+            raise GeminiError(f"Erro de conexão ao Gemini: {e}") from e
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Gemini está configurada."""

@@ -1,8 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { OrbInput } from "@/components/orb";
-
-const API_BASE = "http://localhost:8001";
+import { API_BASE, PROTOCOL_VERSION, WS_URL } from "@/lib/api";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -24,7 +23,8 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-type Msg = { role: "user" | "jarvis"; text: string; at: number };
+type Msg = { role: "user" | "jarvis"; text: string; at: number; clientId?: string };
+type Conn = "off" | "connecting" | "reconnecting" | "on";
 type Conv = { id: string; title: string; at: number; msgs: Msg[] };
 type Session = { session_id: string; title: string; created_at: string; updated_at: string };
 
@@ -83,14 +83,15 @@ function Index() {
   const wsRef = useRef<WebSocket | null>(null);
   const [state, setState] = useState("idle");
   const [caption, setCaption] = useState("");
-  const [url, setUrl] = useState("ws://localhost:8001/ws/chat");
-  const [conn, setConn] = useState<"off" | "connecting" | "on">("off");
+  const [url, setUrl] = useState(WS_URL);
+  const [conn, setConn] = useState<Conn>("connecting");
   const [voice, setVoice] = useState<(typeof VOICES)[number]["id"]>("medio");
   const [convs, setConvs] = useState<Conv[]>([]);
   const [activeId, setActiveId] = useState("");
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [now, setNow] = useState<number | null>(null);
+  const [error, setError] = useState("");
   const [sim, setSim] = useState(true);
   const simSpeak = useRef(0);
   const activeRef = useRef("");
@@ -161,19 +162,24 @@ function Index() {
       });
   }, [activeId]);
 
-  const addMsg = useCallback((role: Msg["role"], t: string) => {
+  const addMsg = useCallback((role: Msg["role"], t: string, clientId?: string) => {
     if (!t.trim()) return;
     setConvs((cs) =>
-      cs.map((c) =>
-        c.id !== activeRef.current
-          ? c
-          : {
-              ...c,
-              at: Date.now(),
-              title: c.title === "Nova conversa" && role === "user" ? t.slice(0, 40) : c.title,
-              msgs: [...c.msgs, { role, text: t, at: Date.now() }],
-            },
-      ),
+      cs.map((c) => {
+        if (c.id !== activeRef.current) return c;
+        // C-007: o eco do servidor carrega o mesmo client_id da mensagem
+        // otimista, então ela já apareceu — não duplica.
+        if (clientId && c.msgs.some((m) => m.clientId === clientId)) return c;
+        return {
+          ...c,
+          at: Date.now(),
+          title: c.title === "Nova conversa" && role === "user" ? t.slice(0, 40) : c.title,
+          msgs: [
+            ...c.msgs,
+            { role, text: t, at: Date.now(), ...(clientId ? { clientId } : {}) },
+          ],
+        };
+      }),
     );
   }, []);
 
@@ -206,15 +212,22 @@ function Index() {
       ws.onopen = () => {
         setConn("on");
       };
+      ws.onerror = () => {
+        setConn("off");
+      };
       ws.onclose = () => {
-        setConn("connecting");
+        setConn("reconnecting");
         if (!stop) timer = setTimeout(open, 1500);
       };
       ws.onmessage = (e) => {
         try {
           const m = JSON.parse(e.data);
+          if (m.v !== PROTOCOL_VERSION) return;
           if (m.type === "state") setSt(m.value);
-          else if (m.type === "audio") {
+          else if (m.type === "error") {
+            setError(m.message ?? "Erro no protocolo do servidor.");
+            setSt("idle");
+          } else if (m.type === "audio") {
             data.current.rms = m.rms ?? 0;
             data.current.bands = m.bands ?? [];
             if (typeof m.pitch === "number" && Number.isFinite(m.pitch) && m.pitch > 0)
@@ -223,7 +236,9 @@ function Index() {
           } else if (m.type === "caption") {
             setCaption(m.text ?? "");
             if (m.final !== false) addMsg("jarvis", m.text ?? "");
-          } else if (m.type === "transcript") addMsg("user", m.text ?? "");
+          } else if (m.type === "transcript") {
+            addMsg("user", m.text ?? "", m.client_id);
+          }
         } catch {
           /* ignore */
         }
@@ -281,19 +296,29 @@ function Index() {
     const t = text.trim();
     if (!t) return;
     if (!activeId) return;
-    addMsg("user", t);
+    const clientId = crypto.randomUUID();
+    addMsg("user", t, clientId);
     setText("");
+    setError("");
     if (sim) {
       setSt("thinking");
       setTimeout(() => speak(), 900);
-    } else {
+    } else if (wsRef.current?.readyState === WebSocket.OPEN) {
       setSt("thinking");
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: "user_text", text: t, session_id: activeId }));
-      } else {
-        console.error("WebSocket não conectado");
-        setSt("idle");
-      }
+      wsRef.current.send(
+        JSON.stringify({
+          v: PROTOCOL_VERSION,
+          type: "user_text",
+          text: t,
+          session_id: activeId,
+          client_id: clientId,
+        }),
+      );
+    } else {
+      // Offline: mantém o texto para reenvio e avisa na UI (C-009).
+      setError("Sem conexão com o backend. Verifique o serviço local.");
+      setText(t);
+      setSt("idle");
     }
   };
 
@@ -324,7 +349,15 @@ function Index() {
     });
   };
 
-  const status = sim ? "SIMULAÇÃO" : conn === "on" ? "CONECTADO" : "RECONECTANDO…";
+  const status = sim
+    ? "SIMULAÇÃO"
+    : conn === "on"
+      ? "CONECTADO"
+      : conn === "reconnecting"
+        ? "RECONECTANDO…"
+        : conn === "connecting"
+          ? "CONECTANDO…"
+          : "OFFLINE";
 
   return (
     <main className="hud-grid flex h-screen w-full overflow-hidden bg-background font-mono text-foreground">
@@ -396,13 +429,40 @@ function Index() {
         <header className="z-10 flex items-center justify-between border-b border-border px-6 py-3 text-[10px] tracking-[0.3em] text-muted-foreground">
           <div className="flex items-center gap-3">
             <span
-              className={`h-2 w-2 rounded-full ${conn === "on" ? "bg-primary" : sim ? "bg-accent" : "bg-destructive"} animate-pulse`}
+              className={`h-2 w-2 rounded-full ${conn === "on" ? "bg-primary" : conn === "off" ? "bg-destructive" : "bg-accent"} ${conn === "on" ? "" : "animate-pulse"}`}
             />
-            {status}
+            <span role="status" aria-live="polite">
+              {status}
+            </span>
           </div>
           <span className="truncate px-4">{active?.title.toUpperCase()}</span>
           <span>v2.0</span>
         </header>
+
+        {/* Barra de estado de conexão e processamento (C-009) */}
+        <div className="z-10 flex items-center justify-between gap-4 border-b border-border bg-card/20 px-6 py-1.5 text-[10px] tracking-[0.25em] text-muted-foreground">
+          <span>
+            CONEXÃO:{" "}
+            <span className={conn === "on" ? "text-primary" : conn === "off" ? "text-destructive" : "text-accent"}>
+              {sim ? "LOCAL" : status}
+            </span>
+          </span>
+          <span aria-live="polite">
+            NÚCLEO: <span className="text-primary">{state === "thinking" ? "PROCESSANDO…" : (LABEL[state] ?? state).toUpperCase()}</span>
+          </span>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="z-10 flex items-center justify-between border-b border-destructive/40 bg-destructive/10 px-6 py-2 text-xs text-destructive"
+          >
+            <span>{error}</span>
+            <button onClick={() => setError("")} aria-label="Fechar aviso" className="px-2">
+              ×
+            </button>
+          </div>
+        )}
 
         <div className="relative flex-1">
           <div className="pointer-events-none absolute inset-0 orb-glow" />
@@ -514,6 +574,15 @@ function Index() {
               {m.text}
             </div>
           ))}
+          {state === "thinking" && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mr-6 animate-pulse rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 font-mono text-xs text-primary"
+            >
+              JARVIS está pensando…
+            </div>
+          )}
           <div ref={endRef} />
         </div>
       </aside>

@@ -29,6 +29,34 @@ As sessões e mensagens ficam na memória do processo. Elas não são mantidas a
 
 Se uma resposta não chegar, o texto permanece no campo. A interface reutiliza o identificador do envio ao tentar de novo, para não duplicar um turno já processado na mesma sessão. A API mantém os 1.000 identificadores concluídos mais recentes na memória; chaves mais antigas podem ser processadas novamente. Novas respostas também são anunciadas a leitores de tela.
 
+## Frontend (TanStack Start)
+
+Os fontes ficam em `jarvis/ui/tanstack/` e são versionados no repositório
+principal (`node_modules`, `dist/`, `.output/`, `.tanstack/` e `.wrangler/`
+continuam ignorados). Um clone limpo consegue buildar com:
+
+```bash
+cd jarvis/ui/tanstack
+npm ci
+npm run build
+```
+
+O build gera `.output/` (cliente em `.output/public/`, servidor Nitro). A API
+serve o painel a partir de `jarvis/ui/static/` (que também está versionado):
+após o build, copie os assets de `.output/public/` para `jarvis/ui/static/`.
+Em desenvolvimento, rode `npm run dev` em outra porta do loopback.
+
+As URLs do backend vêm de variáveis de build (nunca literais no código):
+
+| Variável          | Padrão                          | Uso                                  |
+| ----------------- | ------------------------------- | ------------------------------------ |
+| `VITE_JARVIS_API` | `window.location.origin`        | base das chamadas HTTP (`/api/...`)  |
+| `VITE_JARVIS_WS`  | derivada de `VITE_JARVIS_API`   | URL do `/ws/chat`                    |
+
+A API libera CORS e `connect-src` do CSP apenas para origens de loopback
+(`localhost` / `127.0.0.1`, qualquer porta), e o protocolo WebSocket é
+versionado — veja [docs/protocolo-ws.md](docs/protocolo-ws.md).
+
 ## Testes
 
 ```powershell

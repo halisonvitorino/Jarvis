@@ -77,6 +77,10 @@ vetor são temporários/fakes.
 | `tests/memory-system-tests/test_session_persistence.py` | `SessionManager` | Persistência entre instâncias, ordem e isolamento |
 | `tests/memory-system-tests/test_vector_store.py` | `jarvis/memory/vector_store.py` | Indexação e busca vetorial |
 | `tests/voice-tests/test_automation_*.py` | `jarvis/automation` + API | Fluxos de automação/voice contra a API local |
+| `tests/test_cors.py` | `jarvis/ui/api.py` + `middlewares.py` | Preflight CORS de loopback (200 + ACAO), origem externa sem CORS, CSP com `connect-src` local (C-001) |
+| `tests/test_ws_protocol.py` | `jarvis/ui/routes_ws.py` + `ws_protocol.py` | Envelope `v:1`, erro malformado sem fechar, `session_not_found`, ping/pong, `caption` incremental (C-005/C-006/C-008) |
+| `tests/test_streaming.py` | `jarvis/brain/conversation_manager.py` + `ai_client.py` | `chat_stream` com deltas, fallback antes do 1º delta, sem duplicar após falha, parser SSE (C-006) |
+| `tests/test_provider_registry.py` | `jarvis/integrations/provider_registry.py` | Registro/criação de provedores, ausência de import de clientes concretos, provedor novo só por registro (B-004) |
 
 **Não contam como cobertura Python:** `tests/**/*.spec.ts` (Playwright, rodados
 por `npx playwright test`, servidor iniciado via `tests.api_fixtures:create_test_app`)

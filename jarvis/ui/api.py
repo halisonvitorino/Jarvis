@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.core.bootstrap import bootstrap
 from jarvis.ui.middlewares import (
+    LOCAL_DEV_ORIGIN_REGEX,
     MAX_REQUEST_BODY_BYTES,
     LoopbackClientMiddleware,
     RequestBodyLimitMiddleware,
@@ -68,6 +70,16 @@ def create_app(
             executor.shutdown(wait=False)
 
     app = FastAPI(title="Jarvis", version="0.1.0", lifespan=lifespan)
+    # CORS por último na pilha (primeiro add_middleware = mais interno), para
+    # que o guard de loopback continue sendo a primeira barreira. O preflight
+    # chega de um browser local, então passa pelo guard e é respondido aqui.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=LOCAL_DEV_ORIGIN_REGEX,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        max_age=600,
+    )
     app.add_middleware(
         RequestBodyLimitMiddleware, max_body_bytes=MAX_REQUEST_BODY_BYTES
     )

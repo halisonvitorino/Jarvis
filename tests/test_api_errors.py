@@ -126,6 +126,7 @@ def test_resposta_tem_headers_de_seguranca(make_client) -> None:
     assert resposta.status_code == 200
     assert resposta.json() == {"sessions": []}
     assert "default-src 'self'" in resposta.headers["Content-Security-Policy"]
+    assert "ws://localhost:*" in resposta.headers["Content-Security-Policy"]
     assert resposta.headers["X-Content-Type-Options"] == "nosniff"
     assert resposta.headers["X-Frame-Options"] == "DENY"
 

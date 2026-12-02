@@ -1,13 +1,18 @@
-"""Endpoints WebSocket da API local (protocolo atual, sem versionamento)."""
+"""Endpoints WebSocket da API local — protocolo versionado v1 (C-005).
+
+A especificação está em ``docs/protocolo-ws.md``. Toda mensagem usa o envelope
+``{"v": 1, "type": "...", ...}``; mensagem malformada vira evento ``error`` e a
+conexão continua aberta (C-005/C-008).
+"""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -15,6 +20,12 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.ui.middlewares import is_allowed_ws_origin
 from jarvis.ui.voice_analysis import compute_bands, compute_volume
+from jarvis.ui.ws_protocol import (
+    PROTOCOL_VERSION,
+    ProtocolError,
+    dumps,
+    parse_client_message,
+)
 
 
 def build_ws_router(
@@ -30,9 +41,10 @@ def build_ws_router(
             return
 
         await websocket.accept()
+        await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
 
-        voice_state = {
-            "volume": 0.0,
+        voice_state: dict[str, Any] = {
+            "rms": 0.0,
             "bands": [0.0] * 16,
             "speaking": False,
             "thinking": False,
@@ -42,42 +54,50 @@ def build_ws_router(
             while True:
                 data = await websocket.receive_text()
                 try:
-                    audio_chunk = json.loads(data)
-                    if "audio" in audio_chunk:
-                        samples = np.array(audio_chunk["audio"], dtype=np.float32)
-                        if len(samples) > 0:
-                            voice_state["volume"] = compute_volume(samples)
-                            voice_state["bands"] = compute_bands(samples)
-                            voice_state["speaking"] = voice_state["volume"] > 0.3
-                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-                    pass
+                    message = parse_client_message(data)
+                except ProtocolError as exc:
+                    await websocket.send_text(dumps("error", **exc.as_payload()))
+                    continue
 
-                await websocket.send_text(json.dumps(voice_state))
+                if message["type"] == "ping":
+                    await websocket.send_text(dumps("pong"))
+                    continue
+                if message["type"] != "audio":
+                    await websocket.send_text(
+                        dumps(
+                            "error",
+                            code="unknown_type",
+                            message=f"Tipo não suportado em /ws/voice: "
+                            f"{message['type']}",
+                        )
+                    )
+                    continue
+
+                samples = np.asarray(message.get("audio") or [], dtype=np.float32)
+                if samples.size:
+                    voice_state["rms"] = compute_volume(samples)
+                    voice_state["bands"] = compute_bands(samples)
+                    voice_state["speaking"] = voice_state["rms"] > 0.3
+
+                await websocket.send_text(dumps("audio", **voice_state))
                 await asyncio.sleep(0.03)  # ~30fps
 
+        except WebSocketDisconnect:
+            pass
         except Exception as exc:  # noqa: BLE001 - o socket não pode derrubar o servidor
-            print(f"WebSocket error: {exc}")
+            print(f"WebSocket voice error: {exc}")
         finally:
-            await websocket.close()
+            await _close_quietly(websocket)
 
     @router.websocket("/ws/chat")
     async def websocket_chat(websocket: WebSocket):
-        """WebSocket endpoint for the TanStack Start frontend.
-
-        Protocol (frontend -> backend):
-          { "type": "user_text", "text": "..." }
-
-        Protocol (backend -> frontend):
-          { "type": "state", "value": "idle|listening|thinking|speaking" }
-          { "type": "audio", "rms": 0.5, "bands": [...], "pitch": 170 }
-          { "type": "caption", "text": "...", "final": true }
-          { "type": "transcript", "text": "..." }
-        """
+        """Chat por WebSocket com streaming real de resposta (C-006)."""
         if not is_allowed_ws_origin(websocket.headers.get("origin")):
             await websocket.close(code=1008)
             return
 
         await websocket.accept()
+        await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
 
         session_id: str | None = None
 
@@ -85,81 +105,177 @@ def build_ws_router(
             while True:
                 data = await websocket.receive_text()
                 try:
-                    msg = json.loads(data)
-                except json.JSONDecodeError:
+                    message = parse_client_message(data)
+                except ProtocolError as exc:
+                    await websocket.send_text(dumps("error", **exc.as_payload()))
                     continue
 
-                if msg.get("type") != "user_text":
+                if message["type"] == "ping":
+                    await websocket.send_text(dumps("pong"))
+                    continue
+                if message["type"] != "user_text":
+                    await websocket.send_text(
+                        dumps(
+                            "error",
+                            code="unknown_type",
+                            message=f"Tipo não suportado em /ws/chat: {message['type']}",
+                        )
+                    )
                     continue
 
-                text = (msg.get("text") or "").strip()
+                text = (message.get("text") or "").strip()
                 if not text:
+                    await websocket.send_text(
+                        dumps(
+                            "error",
+                            code="invalid_message",
+                            message="O texto da mensagem está vazio.",
+                        )
+                    )
                     continue
 
                 if session_id is None:
-                    msg_session_id = msg.get("session_id")
-                    if msg_session_id:
-                        session_id = msg_session_id
-                    else:
-                        session = conversation_manager.create_session("Nova conversa")
-                        session_id = session.id
+                    try:
+                        session_id = _resolve_session(
+                            conversation_manager, message.get("session_id")
+                        )
+                    except KeyError:
+                        # C-008: sessão inexistente vira erro estruturado e a
+                        # conexão continua aberta para o cliente tentar outra.
+                        await websocket.send_text(
+                            dumps(
+                                "error",
+                                code="session_not_found",
+                                message=(
+                                    f"Sessão '{message.get('session_id')}' não "
+                                    "encontrada."
+                                ),
+                            )
+                        )
+                        continue
 
+                client_id = message.get("client_id")
+                await websocket.send_text(dumps("state", value="thinking", session_id=session_id))
                 await websocket.send_text(
-                    json.dumps({"type": "state", "value": "thinking"})
-                )
-                await websocket.send_text(
-                    json.dumps({"type": "transcript", "text": text})
+                    dumps("transcript", text=text, client_id=client_id)
                 )
 
                 try:
-                    loop = asyncio.get_event_loop()
-                    result = await loop.run_in_executor(
-                        executor,
-                        lambda: conversation_manager.chat(
-                            session_id=session_id,
-                            message=text,
-                        ),
+                    result = await _relay_stream(
+                        websocket, conversation_manager, executor, session_id, text
                     )
-                    response_text = result.get("response", "")
                 except Exception as exc:  # noqa: BLE001 - reportado ao cliente
-                    response_text = f"Erro: {exc}"
-
-                await websocket.send_text(
-                    json.dumps({"type": "state", "value": "speaking"})
-                )
-                await websocket.send_text(
-                    json.dumps(
-                        {"type": "caption", "text": response_text, "final": True}
+                    await websocket.send_text(
+                        dumps(
+                            "error",
+                            code="provider_unavailable",
+                            message=f"Erro: {exc}",
+                        )
                     )
+                    await websocket.send_text(dumps("state", value="idle"))
+                    continue
+
+                response_text = result.get("response", "") if result else ""
+                # Ordem do protocolo: fecha o caption e só então muda de estado.
+                await websocket.send_text(
+                    dumps("caption", text=response_text, final=True)
                 )
+                await websocket.send_text(dumps("state", value="speaking"))
 
                 await _stream_simulated_audio(websocket, response_text)
 
-                await websocket.send_text(
-                    json.dumps({"type": "state", "value": "idle"})
-                )
-                await websocket.send_text(
-                    json.dumps({"type": "audio", "rms": 0, "bands": []})
-                )
+                await websocket.send_text(dumps("state", value="idle"))
+                await websocket.send_text(dumps("audio", rms=0, bands=[]))
 
         except WebSocketDisconnect:
             pass
         except Exception as exc:  # noqa: BLE001 - o socket não pode derrubar o servidor
             print(f"WebSocket chat error: {exc}")
         finally:
-            try:
-                await websocket.close()
-            except Exception:  # noqa: BLE001 - já fechado
-                pass
+            await _close_quietly(websocket)
 
     return router
+
+
+def _resolve_session(
+    conversation_manager: ConversationManager, requested: Any
+) -> str:
+    """Valida a sessão pedida pelo cliente ou cria uma nova.
+
+    Raises:
+        KeyError: Quando o ``session_id`` enviado não existe (C-008).
+    """
+    if requested:
+        session_id = str(requested)
+        conversation_manager.get_session(session_id)
+        return session_id
+    return conversation_manager.create_session("Nova conversa").id
+
+
+async def _relay_stream(
+    websocket: WebSocket,
+    conversation_manager: ConversationManager,
+    executor: ThreadPoolExecutor,
+    session_id: str,
+    text: str,
+) -> dict[str, str] | None:
+    """Consome ``chat_stream`` em uma thread e repassa cada delta ao cliente.
+
+    O gerador faz I/O bloqueante (HTTP do provedor), então roda no executor; o
+    resultado volta pela fila assíncrona sem bloquear o event loop.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    finished = object()
+
+    def worker() -> None:
+        try:
+            for event in conversation_manager.chat_stream(
+                session_id=session_id, message=text
+            ):
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+        except Exception as exc:  # noqa: BLE001 - repassado ao endpoint
+            loop.call_soon_threadsafe(queue.put_nowait, exc)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, finished)
+
+    future = loop.run_in_executor(executor, worker)
+    accumulated = ""
+    result: dict[str, str] | None = None
+
+    try:
+        while True:
+            event = await queue.get()
+            if event is finished:
+                break
+            if isinstance(event, BaseException):
+                raise event
+            if event["type"] == "delta":
+                accumulated += event["text"]
+                await websocket.send_text(
+                    dumps("caption", text=accumulated, final=False)
+                )
+            elif event["type"] == "done":
+                result = event["result"]
+    finally:
+        # A thread já terminou quando o sentinela foi enfileirado.
+        await future
+
+    return result
+
+
+async def _close_quietly(websocket: WebSocket) -> None:
+    try:
+        await websocket.close()
+    except Exception:  # noqa: BLE001 - já fechado
+        pass
 
 
 async def _stream_simulated_audio(websocket: WebSocket, response_text: str) -> None:
     """Simula o áudio do orb enquanto a resposta é 'falada'.
 
-    O TTS real não entrega áudio por este WebSocket (Onda 3); aqui só geramos
-    um envelope com o mesmo formato esperado pelo frontend.
+    O TTS real não entrega áudio por este WebSocket (fase futura); aqui só
+    geramos um envelope com o mesmo formato esperado pelo frontend.
     """
     words = response_text.split()
     duration = max(1.0, len(words) * 0.15)  # ~150ms por palavra
@@ -181,8 +297,6 @@ async def _stream_simulated_audio(websocket: WebSocket, response_text: str) -> N
             bands.append(min(1.0, rms * peso * (0.75 + random.random() * 0.35)))
 
         await websocket.send_text(
-            json.dumps(
-                {"type": "audio", "rms": rms, "bands": bands, "pitch": pitch}
-            )
+            dumps("audio", rms=rms, bands=bands, pitch=pitch)
         )
         await asyncio.sleep(0.033)  # ~30fps

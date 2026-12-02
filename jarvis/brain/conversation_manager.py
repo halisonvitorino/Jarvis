@@ -1,5 +1,12 @@
+"""Cérebro conversacional do JARVIS.
+
+O ``ConversationManager`` conhece apenas a abstração ``AIClient`` e a fábrica
+``ProviderRegistry`` (B-004): nenhum cliente concreto é importado aqui.
+"""
+
 from __future__ import annotations
 
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Lock, RLock
@@ -11,12 +18,11 @@ from jarvis.brain.session_manager import ChatMessage, ChatSession, SessionManage
 from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
 from jarvis.core.retry import retry_with_backoff
-from jarvis.integrations.ai_client import NonRetryableError
-from jarvis.integrations.ai_client import AIClient
-from jarvis.integrations.gemini_client import GeminiClient, GeminiError
-from jarvis.integrations.nvidia_client import NvidiaClient, NvidiaError
-from jarvis.integrations.ollama_client import OllamaClient, OllamaError
-from jarvis.integrations.ollama_client import OmnirouteClient, OmnirouteError
+from jarvis.integrations.ai_client import AIClient, NonRetryableError
+from jarvis.integrations.provider_registry import (
+    ProviderRegistry,
+    build_default_registry,
+)
 from jarvis.memory import MemoryManager
 from jarvis.memory.memory_manager import PROFILE_KEY
 
@@ -28,16 +34,14 @@ MAX_COMPLETED_REQUESTS = 1000
 class IdempotencyConflictError(RuntimeError):
     """Indica que uma chave de envio já pertence a outra mensagem."""
 
+
 @dataclass(slots=True)
 class ConversationManager:
     session_manager: SessionManager = field(default_factory=SessionManager)
     settings: object = field(default_factory=get_settings)
     memory_manager: MemoryManager = field(default_factory=MemoryManager)
+    registry: ProviderRegistry | None = None
     model_router: ModelRouter = field(init=False)
-    omniroute_client: OmnirouteClient = field(init=False)
-    gemini_client: GeminiClient = field(init=False)
-    nvidia_client: NvidiaClient = field(init=False)
-    ollama_client: OllamaClient = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
     _locks_guard: Lock = field(default_factory=Lock, init=False, repr=False)
@@ -50,9 +54,6 @@ class ConversationManager:
     _provider_clients: dict[str, AIClient] = field(
         default_factory=dict, init=False, repr=False
     )
-    _provider_errors: dict[str, type[Exception]] = field(
-        default_factory=dict, init=False, repr=False
-    )
 
     def __post_init__(self) -> None:
         self.model_router = ModelRouter(
@@ -62,44 +63,20 @@ class ConversationManager:
             nvidia_model=self.settings.nvidia_model,
             omniroute_model=self.settings.omniroute_model,
         )
-        self.gemini_client = GeminiClient(
-            api_key=self.settings.gemini_api_key,
-            model=self.settings.gemini_model,
-        )
-        self.nvidia_client = NvidiaClient(
-            api_key=self.settings.nvidia_api_key,
-            base_url=self.settings.nvidia_base_url,
-            model=self.settings.nvidia_model,
-        )
-        self.omniroute_client = OmnirouteClient(
-            base_url=self.settings.omniroute_base_url,
-            api_key=self.settings.omniroute_api_key,
-        )
-        self.ollama_client = OllamaClient(
-            base_url=self.settings.ollama_base_url,
-            model=self.settings.ollama_model,
-        )
+        self.registry = self.registry or build_default_registry(self.settings)
         self.memory_manager = MemoryManager(session_manager=self.session_manager)
 
-        # Registrar provedores e suas excecoes especificas
-        self._provider_clients = {
-            "gemini": self.gemini_client,
-            "nvidia": self.nvidia_client,
-            "omniroute": self.omniroute_client,
-            "ollama": self.ollama_client,
-        }
-        self._provider_errors = {
-            "gemini": GeminiError,
-            "nvidia": NvidiaError,
-            "omniroute": OmnirouteError,
-            "ollama": OllamaError,
-        }
+        # O roteador aprende os modelos da fábrica: um provedor novo registrado
+        # aqui já resolve modelo sem alterar o cérebro (B-004).
+        for name in self.registry.names():
+            model = self.registry.model(name)
+            if model:
+                self.model_router.register_model(name, model)
 
-        # Definir ordem de fallback: primario primeiro, depois alternativas
         provider_order = [self.settings.default_provider]
-        for p in ("gemini", "nvidia", "omniroute", "ollama"):
-            if p not in provider_order:
-                provider_order.append(p)
+        for name in self.registry.names():
+            if name not in provider_order:
+                provider_order.append(name)
         self.model_router.set_providers(provider_order)
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
@@ -125,6 +102,32 @@ class ConversationManager:
         with self._locks_guard:
             return self._session_locks.setdefault(session_id, RLock())
 
+    # ------------------------------------------------------------------
+    # Provedores (fábrica + fallback)
+    # ------------------------------------------------------------------
+    def _client_for(self, provider: str) -> AIClient:
+        """Devolve o cliente do provedor, criando-o pela fábrica na 1ª vez."""
+        client = self._provider_clients.get(provider)
+        if client is not None:
+            return client
+        if self.registry is None or not self.registry.is_registered(provider):
+            raise ValueError(f"Provedor desconhecido: {provider}")
+        client = self.registry.create(provider)
+        self._provider_clients[provider] = client
+        return client
+
+    def _provider_sequence(self, start_provider: str | None = None) -> list[str]:
+        """Ordem de tentativa, começando pelo provedor pedido (se houver)."""
+        fallback = [self.settings.default_provider]
+        if self.registry is not None:
+            fallback.extend(self.registry.names())
+        provider_order = self.model_router.providers or fallback
+        ordered = list(dict.fromkeys(provider_order))
+        if start_provider and start_provider in ordered:
+            index = ordered.index(start_provider)
+            return ordered[index:] + ordered[:index]
+        return ordered
+
     def _generate_with_provider(
         self,
         provider: str,
@@ -146,14 +149,14 @@ class ConversationManager:
         Raises:
             AIClientError: Se o provedor nao estiver disponível ou falhar.
         """
-        client = self._provider_clients.get(provider)
-        if client is None:
-            raise ValueError(f"Provedor desconhecido: {provider}")
+        client = self._client_for(provider)
 
         # Verificar disponibilidade antes de tentar
         if not client.is_available():
-            exc_type = self._provider_errors.get(provider, RuntimeError)
-            raise exc_type(f"Provedor {provider} nao esta disponível (sem configuracao)")
+            exc_type = self.registry.error_type(provider) if self.registry else RuntimeError
+            raise exc_type(
+                f"Provedor {provider} nao esta disponível (sem configuracao)"
+            )
 
         kwargs = {
             "prompt": prompt,
@@ -176,6 +179,35 @@ class ConversationManager:
 
         return _generate_with_retry()
 
+    def _generate_stream_with_provider(
+        self,
+        provider: str,
+        model: str,
+        prompt: str,
+        system_prompt: str,
+    ) -> Iterator[str]:
+        """Transmite a resposta do provedor em deltas (C-006).
+
+        Provedores sem SSE caem no ``generate_stream`` padrão de ``AIClient``,
+        que entrega a resposta inteira em um delta. Sem retry: repetir um
+        stream já iniciado duplicaria texto no cliente.
+        """
+        client = self._client_for(provider)
+        if not client.is_available():
+            exc_type = self.registry.error_type(provider) if self.registry else RuntimeError
+            raise exc_type(
+                f"Provedor {provider} nao esta disponível (sem configuracao)"
+            )
+
+        yield from client.generate_stream(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            model=model,
+            temperature=0.7,
+            top_p=0.95,
+            max_tokens=2048,
+        )
+
     def _try_all_providers(
         self,
         prompt: str,
@@ -193,22 +225,8 @@ class ConversationManager:
         Raises:
             RuntimeError: Se todos os provedores falharem.
         """
-        provider_order = self.model_router._provider_order or [
-            self.settings.default_provider,
-            "gemini",
-            "nvidia",
-            "omniroute",
-        ]
-
-        # Se start_provider foi especificado, comecar por ele
-        if start_provider and start_provider in provider_order:
-            idx = provider_order.index(start_provider)
-            ordered = provider_order[idx:] + provider_order[:idx]
-        else:
-            ordered = provider_order
-
         last_error: Exception | None = None
-        for provider in ordered:
+        for provider in self._provider_sequence(start_provider):
             model = self.model_router.resolve_model(provider)
             try:
                 response = self._generate_with_provider(
@@ -217,9 +235,7 @@ class ConversationManager:
                 return response, provider
             except Exception as exc:
                 last_error = exc
-                logger.warning(
-                    "Provedor %s falhou: %s", provider, exc
-                )
+                logger.warning("Provedor %s falhou: %s", provider, exc)
                 continue
 
         # Se chegou aqui, todos falharam
@@ -228,6 +244,83 @@ class ConversationManager:
             error_msg += f" (ultimo erro: {last_error})"
         logger.exception(error_msg)
         raise RuntimeError(error_msg)
+
+    # ------------------------------------------------------------------
+    # Turno: prompt, geração e persistência
+    # ------------------------------------------------------------------
+    def _build_prompt(self, session_key: str, message: str) -> tuple[str, str]:
+        """Monta (prompt, system_prompt) com histórico e memórias relevantes."""
+        session = self.session_manager.get_session(session_key)
+        history = [
+            f"{item.role}: {item.content}"
+            for item in session.messages[-(MAX_CONTEXT_MESSAGES - 1) :]
+        ]
+        relevant_memories = self.memory_manager.semantic_search(
+            query=message, n_results=5, session_id=session_key
+        )
+        if relevant_memories:
+            history.append("memórias relevantes: " + " | ".join(relevant_memories))
+        prompt = self.prompt_builder.build_prompt(message, history)
+        system_prompt = self.prompt_builder.build_system_prompt()
+        return prompt, system_prompt
+
+    def _finalize_turn(
+        self,
+        session_id: str,
+        session_key: str,
+        message: str,
+        response: str,
+        used_provider: str,
+        request_key: tuple[str, str] | None,
+    ) -> dict[str, str]:
+        """Persiste o turno concluído e devolve o resultado do chat."""
+        session = self.session_manager.get_session(session_key)
+        if session.title == "Nova conversa" and not session.messages:
+            session.title = message.strip().splitlines()[0][:60]
+        self.add_message(session_id, "user", message)
+        self.add_message(session_id, "assistant", response)
+        # Indexar no vetor; o histórico já está no SQLite (A-006)
+        try:
+            self.memory_manager.index_message(session_key, "user", message)
+            self.memory_manager.index_message(session_key, "assistant", response)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("Falha ao indexar interação na memória: %s", exc)
+        # Extrair e armazenar informações de perfil quando apropriado (JARVIS-A-012)
+        try:
+            self._extract_and_save_profile(message, session_key)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.debug("Falha ao extrair perfil da mensagem: %s", exc)
+
+        result = {
+            "session_id": session_id,
+            "title": session.title,
+            "response": response,
+            "model": self.model_router.resolve_model(used_provider),
+        }
+        if request_key is not None:
+            with self._completed_requests_lock:
+                self._completed_requests[request_key] = (message, dict(result))
+                if len(self._completed_requests) > MAX_COMPLETED_REQUESTS:
+                    oldest_request = next(iter(self._completed_requests))
+                    del self._completed_requests[oldest_request]
+        return result
+
+    def _cached_turn(
+        self, request_key: tuple[str, str] | None, message: str
+    ) -> dict[str, str] | None:
+        """Resultado de um ``request_id`` já concluído (idempotência)."""
+        if request_key is None:
+            return None
+        with self._completed_requests_lock:
+            cached_request = self._completed_requests.get(request_key)
+        if cached_request is None:
+            return None
+        previous_message, previous_result = cached_request
+        if previous_message != message:
+            raise IdempotencyConflictError(
+                "O identificador do envio já foi usado com outra mensagem."
+            )
+        return dict(previous_result)
 
     def chat(
         self,
@@ -240,79 +333,115 @@ class ConversationManager:
         session_lock = self._get_session_lock(session_key)
 
         with session_lock:
-            session = self.session_manager.get_session(session_key)
             request_key = (session_key, request_id) if request_id else None
-            cached_request = None
-            if request_key is not None:
-                with self._completed_requests_lock:
-                    cached_request = self._completed_requests.get(request_key)
-            if cached_request is not None:
-                previous_message, previous_result = cached_request
-                if previous_message != message:
-                    raise IdempotencyConflictError(
-                        "O identificador do envio já foi usado com outra mensagem."
-                    )
-                return dict(previous_result)
+            cached_result = self._cached_turn(request_key, message)
+            if cached_result is not None:
+                return cached_result
 
-            history = [
-                f"{item.role}: {item.content}"
-                for item in session.messages[-(MAX_CONTEXT_MESSAGES - 1) :]
-            ]
-            # Recuperar memórias relevantes da memória de longo prazo
-            relevant_memories = self.memory_manager.semantic_search(
-                query=message, n_results=5, session_id=session_key
-            )
-            if relevant_memories:
-                history.append(
-                    "memórias relevantes: " + " | ".join(relevant_memories)
-                )
-            prompt = self.prompt_builder.build_prompt(message, history)
-            system_prompt = self.prompt_builder.build_system_prompt()
-
+            prompt, system_prompt = self._build_prompt(session_key, message)
             provider = self.settings.default_provider
-            model = self.model_router.resolve_model(provider)
 
             try:
                 response, used_provider = self._try_all_providers(
                     prompt, system_prompt, start_provider=provider
                 )
-                model = self.model_router.resolve_model(used_provider)
             except RuntimeError as exc:
                 logger.exception("Falha ao gerar resposta: %s", exc)
                 raise
 
-            if session.title == "Nova conversa" and not session.messages:
-                session.title = message.strip().splitlines()[0][:60]
-            self.add_message(session_id, "user", message)
-            self.add_message(session_id, "assistant", response)
-            # Indexar no vetor; o histórico já está no SQLite (A-006)
-            try:
-                self.memory_manager.index_message(session_key, "user", message)
-                self.memory_manager.index_message(session_key, "assistant", response)
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    "Falha ao indexar interação na memória: %s", exc
+            return self._finalize_turn(
+                session_id,
+                session_key,
+                message,
+                response,
+                used_provider,
+                request_key,
+            )
+
+    def chat_stream(
+        self,
+        session_id: str,
+        message: str,
+        request_id: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Executa um turno transmitindo a resposta em deltas (C-006).
+
+        Yields:
+            ``{"type": "delta", "text": ...}`` por trecho recebido e, ao final,
+            ``{"type": "done", "result": {...}}`` com o mesmo dicionário que
+            ``chat()`` devolve. Se nenhum provedor responder, levanta
+            ``RuntimeError`` sem persistir um turno incompleto.
+        """
+        session_key = str(session_id)
+        self.get_session(session_key)
+        session_lock = self._get_session_lock(session_key)
+
+        with session_lock:
+            request_key = (session_key, request_id) if request_id else None
+            cached_result = self._cached_turn(request_key, message)
+            if cached_result is not None:
+                yield {"type": "delta", "text": cached_result.get("response", "")}
+                yield {"type": "done", "result": cached_result}
+                return
+
+            prompt, system_prompt = self._build_prompt(session_key, message)
+            start_provider = self.settings.default_provider
+
+            parts: list[str] = []
+            used_provider = start_provider
+            completed = False
+            last_error: Exception | None = None
+
+            for provider in self._provider_sequence(start_provider):
+                model = self.model_router.resolve_model(provider)
+                yielded = False
+                try:
+                    for delta in self._generate_stream_with_provider(
+                        provider, model, prompt, system_prompt
+                    ):
+                        if not delta:
+                            continue
+                        yielded = True
+                        parts.append(delta)
+                        yield {"type": "delta", "text": delta}
+                except Exception as exc:  # noqa: BLE001 - fallback por provedor
+                    last_error = exc
+                    logger.warning(
+                        "Provedor %s falhou no streaming: %s", provider, exc
+                    )
+                    if yielded:
+                        # Deltas já entregues ao cliente: repetir duplicaria.
+                        raise RuntimeError(
+                            f"Falha ao transmitir a resposta de {provider}: {exc}"
+                        ) from exc
+                    parts.clear()
+                    continue
+
+                if parts:
+                    used_provider = provider
+                    completed = True
+                    break
+                parts.clear()
+                last_error = last_error or RuntimeError(
+                    f"Provedor {provider} não retornou texto"
                 )
-            # Extrair e armazenar informações de perfil quando apropriado (JARVIS-A-012)
-            try:
-                self._extract_and_save_profile(message, session_key)
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.debug(
-                    "Falha ao extrair perfil da mensagem: %s", exc
-                )
-            result = {
-                "session_id": session_id,
-                "title": session.title,
-                "response": response,
-                "model": model,
-            }
-            if request_key is not None:
-                with self._completed_requests_lock:
-                    self._completed_requests[request_key] = (message, dict(result))
-                    if len(self._completed_requests) > MAX_COMPLETED_REQUESTS:
-                        oldest_request = next(iter(self._completed_requests))
-                        del self._completed_requests[oldest_request]
-            return result
+
+            if not completed:
+                error_msg = "Todos os provedores de IA estao indisponíveis"
+                if last_error:
+                    error_msg += f" (ultimo erro: {last_error})"
+                logger.error(error_msg)
+                raise RuntimeError(error_msg)
+
+            result = self._finalize_turn(
+                session_id,
+                session_key,
+                message,
+                "".join(parts),
+                used_provider,
+                request_key,
+            )
+            yield {"type": "done", "result": result}
 
     def _extract_and_save_profile(self, message: str, session_key: str) -> None:
         """Extrai informações de perfil (nome, preferências) da mensagem do usuário.

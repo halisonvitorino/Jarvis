@@ -12,11 +12,17 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 ALLOWED_WS_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
+# O frontend roda em servidor de desenvolvimento (Vite) em outra porta do
+# loopback; sem estas origens o CSP bloqueia fetch e WebSocket (C-001).
+LOCAL_DEV_ORIGIN_REGEX = r"^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?$"
+
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
-        "base-uri 'self'; frame-ancestors 'none'"
+        "img-src 'self' data:; "
+        "connect-src 'self' http://localhost:* http://127.0.0.1:* "
+        "ws://localhost:* ws://127.0.0.1:*; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
