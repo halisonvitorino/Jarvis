@@ -2,6 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { OrbInput } from "@/components/orb";
 import { API_BASE, PROTOCOL_VERSION, WS_URL } from "@/lib/api";
+import {
+  createRecognition,
+  speakText,
+  stopSpeaking,
+  transcriptFrom,
+  type RecognitionLike,
+  type VoiceWindowLike,
+} from "@/lib/voice";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -46,6 +54,8 @@ const VOICES = [
   { id: "medio", label: "Médio", pitch: 170, center: 3.5 },
   { id: "agudo", label: "Agudo", pitch: 280, center: 6.5 },
 ] as const;
+/** Tom do TTS do navegador por perfil de voz (0.1 a 2). */
+const TTS_PITCH: Record<string, number> = { grave: 0.7, medio: 1, agudo: 1.35 };
 const newConv = (): Conv => ({
   id: crypto.randomUUID(),
   title: "Nova conversa",
@@ -93,9 +103,16 @@ function Index() {
   const [now, setNow] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [sim, setSim] = useState(false);
+  const [sound, setSound] = useState(true);
+  const [mic, setMic] = useState<"off" | "on" | "unsupported">("off");
   const simSpeak = useRef(0);
+  const recRef = useRef<RecognitionLike | null>(null);
   const activeRef = useRef("");
   activeRef.current = activeId;
+  const soundRef = useRef(sound);
+  soundRef.current = sound;
+  const voiceRef = useRef<string>(voice);
+  voiceRef.current = voice;
   const endRef = useRef<HTMLDivElement>(null);
 
   const setSt = (s: string) => {
@@ -235,7 +252,10 @@ function Index() {
             else delete data.current.pitch;
           } else if (m.type === "caption") {
             setCaption(m.text ?? "");
-            if (m.final !== false) addMsg("jarvis", m.text ?? "");
+            if (m.final !== false) {
+              addMsg("jarvis", m.text ?? "");
+              say(m.text ?? "");
+            }
           } else if (m.type === "transcript") {
             addMsg("user", m.text ?? "", m.client_id);
           }
@@ -285,15 +305,24 @@ function Index() {
     return () => cancelAnimationFrame(raf);
   }, [sim, voice]);
 
+  /** Fala no navegador (TTS), respeitando o botão de mudo e o tom escolhido. */
+  function say(t: string) {
+    if (!soundRef.current) return;
+    speakText(window as unknown as VoiceWindowLike, t, {
+      pitch: TTS_PITCH[voiceRef.current] ?? 1,
+    });
+  }
+
   const speak = (p = PHRASES[Math.floor(Math.random() * PHRASES.length)] ?? "") => {
     setCaption(p);
     setSt("speaking");
     addMsg("jarvis", p);
+    say(p);
     simSpeak.current = performance.now() + 1500 + p.length * 60;
   };
 
-  const send = async () => {
-    const t = text.trim();
+  const send = async (raw?: string) => {
+    const t = (raw ?? text).trim();
     if (!t) return;
     if (!activeId) return;
     const clientId = crypto.randomUUID();
@@ -318,6 +347,44 @@ function Index() {
       // Offline: mantém o texto para reenvio e avisa na UI (C-009).
       setError("Sem conexão com o backend. Verifique o serviço local.");
       setText(t);
+      setSt("idle");
+    }
+  };
+
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  /** Alterna o microfone: transcreve a fala no navegador e envia como texto. */
+  const toggleMic = () => {
+    if (mic === "on") {
+      recRef.current?.stop();
+      return;
+    }
+    const recognition = createRecognition(window as unknown as VoiceWindowLike);
+    if (!recognition) {
+      setMic("unsupported");
+      setError("Este navegador não transcreve fala. Use o campo de texto.");
+      return;
+    }
+    recognition.onresult = (event) => {
+      const said = transcriptFrom(event);
+      if (said) setText(said);
+      const last = event.results[event.results.length - 1];
+      if (last?.isFinal && said) void sendRef.current(said);
+    };
+    recognition.onerror = () => {
+      setMic("off");
+      setSt("idle");
+    };
+    recognition.onend = () => setMic("off");
+    recRef.current = recognition;
+    setError("");
+    setMic("on");
+    setSt("listening");
+    try {
+      recognition.start();
+    } catch {
+      setMic("off");
       setSt("idle");
     }
   };
@@ -489,7 +556,7 @@ function Index() {
               className="flex-1 rounded-md border border-input bg-background/60 px-4 py-3 text-sm outline-none focus:border-primary"
             />
             <button
-              onClick={send}
+              onClick={() => void send()}
               className="rounded-md bg-primary px-5 text-xs tracking-[0.2em] text-primary-foreground"
             >
               ENVIAR
@@ -540,11 +607,33 @@ function Index() {
                 ))}
               </>
             ) : (
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                className="w-64 rounded-md border border-input bg-background px-3 py-1.5"
-              />
+              <>
+                <button
+                  onClick={toggleMic}
+                  aria-pressed={mic === "on"}
+                  disabled={mic === "unsupported"}
+                  className={`rounded-md border px-3 py-1.5 ${mic === "on" ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}
+                >
+                  {mic === "on" ? "◉ OUVINDO…" : mic === "unsupported" ? "MIC INDISPONÍVEL" : "🎤 FALAR"}
+                </button>
+                <button
+                  onClick={() => {
+                    const next = !sound;
+                    setSound(next);
+                    if (!next) stopSpeaking(window as unknown as VoiceWindowLike);
+                  }}
+                  aria-pressed={sound}
+                  className={`rounded-md border px-3 py-1.5 ${sound ? "border-primary/50 text-primary hover:bg-primary/10" : "border-border hover:bg-secondary"}`}
+                >
+                  {sound ? "VOZ: LIGADA" : "VOZ: MUDA"}
+                </button>
+                <input
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  aria-label="Endereço do WebSocket"
+                  className="w-64 rounded-md border border-input bg-background px-3 py-1.5"
+                />
+              </>
             )}
           </div>
         </div>
