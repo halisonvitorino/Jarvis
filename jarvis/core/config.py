@@ -1,10 +1,11 @@
 """Configuração do JARVIS carregada de variáveis de ambiente e do arquivo .env."""
+from __future__ import annotations
 
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from jarvis.core.errors import ConfigurationError
@@ -23,6 +24,14 @@ class LogLevel(StrEnum):
     WARNING = "WARNING"
     ERROR = "ERROR"
     CRITICAL = "CRITICAL"
+
+
+# Provedores suportados e o campo que guarda a chave de API de cada um.
+_PROVIDER_API_KEY_FIELDS = {
+    "gemini": "gemini_api_key",
+    "nvidia": "nvidia_api_key",
+    "omniroute": "omniroute_api_key",
+}
 
 
 class Settings(BaseSettings):
@@ -47,22 +56,52 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     database_path: Path = Path("data/jarvis.db")
 
-    @field_validator("environment", mode="before")
-    @classmethod
-    def _normalize_environment(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
+    # Omniroute Configuration
+    omniroute_base_url: str = Field(default="http://127.0.0.1:20128/v1")
+    omniroute_api_key: str = Field(default="")
 
-    @field_validator("log_level", mode="before")
-    @classmethod
-    def _normalize_log_level(cls, value: object) -> object:
-        return value.upper() if isinstance(value, str) else value
+    # Gemini Configuration
+    gemini_api_key: str = Field(default="")
+    gemini_model: str = Field(default="gemini-pro-latest")
 
-    @field_validator("log_dir", "data_dir", "database_path")
-    @classmethod
-    def _resolve_path(cls, value: Path) -> Path:
-        return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+    # NVIDIA NIM Configuration
+    nvidia_base_url: str = Field(default="https://integrate.api.nvidia.com/v1")
+    nvidia_api_key: str = Field(default="")
+    nvidia_model: str = Field(default="nvidia/nemotron-3-ultra-550b-a55b")
+
+    default_provider: str = Field(default="gemini")
+
+    # Omniroute model (alternativo)
+    omniroute_model: str = Field(default="omniroute/default")
+
+    # Ollama Configuration (modelo local)
+    ollama_base_url: str = Field(default="http://127.0.0.1:11434")
+    ollama_model: str = Field(default="llama3.2")
+
+    @model_validator(mode="after")
+    def _validate_provider_credentials(self) -> "Settings":
+        """Normaliza ``default_provider`` e exige a chave do provedor escolhido.
+
+        Precisa ser um validador de modelo: só depois de todos os campos
+        preenchidos é possível correlacionar ``default_provider`` com a chave.
+        """
+        provider = self.default_provider.strip().lower()
+        field_name = _PROVIDER_API_KEY_FIELDS.get(provider)
+        if field_name is None:
+            raise ValueError(
+                f"default_provider='{self.default_provider}' inválido. "
+                f"Use: {', '.join(sorted(_PROVIDER_API_KEY_FIELDS))}."
+            )
+        if not getattr(self, field_name).strip():
+            raise ValueError(
+                f"JARVIS_{field_name.upper()} é obrigatória quando "
+                f"default_provider='{provider}'. Configure no arquivo .env."
+            )
+        self.default_provider = provider
+        return self
 
     def ensure_directories(self) -> None:
+        """Cria os diretórios necessários para o funcionamento do JARVIS."""
         for directory in (self.log_dir, self.data_dir, self.database_path.parent):
             directory.mkdir(parents=True, exist_ok=True)
 

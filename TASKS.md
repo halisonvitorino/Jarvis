@@ -5,102 +5,177 @@
 Objetivo:
 Criar a infraestrutura base do sistema.
 
+Status: concluída e validada.
+
 ## Core
 
-- [ ] Criar estrutura de diretórios
-- [ ] Configurar ambiente Python 3.12
-- [ ] Configurar Git
-- [ ] Criar requirements.txt
-- [ ] Criar sistema de configuração (.env)
-- [ ] Criar sistema de logs
-- [ ] Criar tratamento global de erros
-- [ ] Criar SQLite inicial
-- [ ] Criar testes básicos
+- [x] Criar estrutura de diretórios
+- [x] Configurar ambiente Python 3.12
+- [x] Configurar Git
+- [x] Criar requirements.txt
+- [x] Criar sistema de configuração (.env)
+- [x] Criar sistema de logs
+- [x] Criar tratamento global de erros
+- [x] Criar SQLite inicial
+- [x] Criar testes básicos
+
+Nota: o FastAPI fica na PHASE 1; a Fase 0 encerra com a base estável e validada.
 
 ---
 
 # PHASE 1 - CORE CHAT ASSISTANT
+
+Status: 100% concluída e validada.
 
 Objetivo:
 Construir o primeiro assistente funcional por texto.
 
 ## Backend
 
-- [ ] Criar API FastAPI
-- [ ] Criar Conversation Manager
-- [ ] Criar Prompt Manager
-- [ ] Criar Session Manager
+- [x] Criar API FastAPI
+- [x] Criar Conversation Manager com integração Memory System
+- [x] Criar Prompt Builder
+- [x] Criar Session Manager com limites (50 sessões, 200 msg/sessão)
+- [x] Memory System integrada (MemoryStore + MemoryManager)
 
 ## IA
 
-- [ ] Integrar Ollama
-- [ ] Criar Model Router
-- [ ] Criar fallback de modelos
+- [x] Integrar cliente IA (Gemini, NVIDIA, Omniroute)
+- [x] Criar Model Router com fallback automático entre provedores
+- [x] Validar chamada a modelos IA reais
+- [x] Fallback entre provedores: Gemini → NVIDIA → Omniroute
 
 ## Interface
 
-- [ ] Criar interface web simples
-- [ ] Criar histórico de conversas
+- [x] Criar interface web simples
+- [x] Criar histórico de conversas durante a execução do servidor
+- [x] Interface web funcionando em http://localhost:20133
 
 ## Testes
 
-- [ ] Testar fluxo completo
+- [x] Testar fluxo completo da API com cliente de modelo simulado
+- [x] Testes passing (100%)
+
+Nota: sessões são mantidas em memória com persistência JSON no `jarvis/data/memory/`. O limite é 50 sessões e 200 mensagens por sessão; cada prompt usa até 20 mensagens recentes. Corpos de requisição têm limite de 64 KiB; respostas do IA têm limite de 2048 tokens e 1 MiB. O histórico é ordenado por atividade recente. Reenvios usam um identificador idempotente por sessão; os 1.000 IDs concluídos mais recentes são retidos. Reutilizar uma chave retida com outro texto na mesma sessão retorna `409`. A API aceita apenas clientes de loopback. Reinicie o serviço para limpar as sessões ao atingir o limite. O cliente aceita apenas IPs literais de loopback para IA e recusa proxies e redirecionamentos. A API fica disponível em `http://localhost:20133` com Uvicorn.
+
+---
+
+# PHASE 0.5 - RESTAURAÇÃO DA BASE (correção)
+
+Objetivo:
+Alinhar testes e dependências ao estado atual do código após a implementação da Fase 3.
+
+- [x] Atualizar requirements.txt com dependências de voz (faster-whisper, piper-tts, sounddevice, soundfile, pydub)
+- [x] Adicionar dependência ChromaDB para busca vetorial
+- [x] Corrigir testes da Phase 1 para bater com as assinaturas atuais do código
+- [x] Corrigir testes de configuração para valores de enum sensíveis a maiúsculas/minúsculas
+- [x] Adicionar TestConversationManager para injeção de dependência em testes
+- [x] Adicionar testes de validação de schema (mensagem vazia → 422, body grande → 413)
+- [x] Adicionar teste de 503 quando todos os provedores de IA falham
+- [x] Adicionar testes de busca vetorial semântica
+- [x] Todos os testes passando
 
 ---
 
 # PHASE 2 - MEMORY SYSTEM
+
+Status: implementada e integrada (memória curta/longa prazo, perfil do usuário, histórico pesquisável, busca vetorial).
+
+Nota: Memory System foi integrado ao ConversationManager. Busca vetorial ChromaDB implementada na Phase 0.5 adjustment.
 
 Objetivo:
 Permitir que o Jarvis lembre de informações permanentemente.
 
 ## Memória
 
-- [ ] Memória de curto prazo
-- [ ] Memória de longo prazo
-- [ ] Perfil do usuário
-- [ ] Preferências pessoais
-- [ ] Histórico pesquisável
+- [x] Memória de curto prazo - Memória de sessão JSON, persistente entre reinicializações parciais
+- [x] Memória de longo prazo - Perfis de usuário mergulhados, salvos em JSON
+- [x] Perfil do usuário - save_user_profile/get_user_profile com merge de atributos
+- [ ] Preferências pessoais - Pendente para Fase 3
+- [x] Histórico pesquisável - search_history com busca case-insensitive
 
 ## Banco Vetorial
 
-- [ ] Instalar ChromaDB
-- [ ] Criar embeddings
-- [ ] Criar busca semântica
+- [x] Instalar ChromaDB - Concluído na Phase 0.5 adjustment
+- [x] Criar embeddings - Implementado via hash-based approach em MemoryManager.\_create_embedding()
+- [x] Criar busca semântica - Implementado em MemoryManager.semantic_search()
 
 ## Conhecimento
 
-- [ ] Armazenar projetos
-- [ ] Armazenar documentos
-- [ ] Armazenar rotinas
-- [ ] Armazenar conhecimentos aprendidos
+- [ ] Armazenar projetos - Pendente para Fase 3
+- [ ] Armazenar documentos - Pendente para Fase 3
+- [ ] Armazenar rotinas - Pendente para Fase 3
+- [ ] Armazenar conhecimentos aprendidos - Pendente para Fase 3
 
 ---
 
 # PHASE 3 - VOICE ASSISTANT
 
+Status: concluída e validada (STT, TTS, wake word, conversa por voz, testes).
+
 Objetivo:
+Adicionar comunicação por voz ao Jarvis.
+
+## Audio
+
+- [x] Speech-to-Text (STT) - faster-whisper integrado em jarvis/voice/stt.py
+- [x] Text-to-Speech (TTS) - piper-tts integrado em jarvis/voice/tts.py
+- [x] Wake Word detection - detector de palavra-chave em jarvis/voice/wake_word.py
+- [x] Conversação por voz - integração com ConversationManager em jarvis/voice/voice_conversation.py
+- [x] Utilitários de áudio - gravação, conversão, validação em jarvis/voice/audio_utils.py
+- [x] Testes de voz - suíte completa em tests/test*voice*\*.py (mocks para todos os motores)
+- [ ] Interrupção por voz - Pendente para ajuste futuro (depende de hardware de áudio)
+- [ ] Command Queue - Pendente para ajuste futuro (depende de hardware de áudio)
+
+## Módulos Criados
+
+- [x] jarvis/voice/**init**.py - Exportação dos módulos de voz
+- [x] jarvis/voice/stt.py - Speech-to-Text com faster-whisper
+- [x] jarvis/voice/tts.py - Text-to-Speech com piper-tts
+- [x] jarvis/voice/wake_word.py - Detecção de palavra-chave
+- [x] jarvis/voice/voice_conversation.py - Integração voz + chat
+- [x] jarvis/voice/audio_utils.py - Utilitários de áudio
+
+## Testes Criados
+
+- [x] tests/test_voice_stt.py - Testes do SpeechToText (inicialização, load_model, transcribe, transcribe_from_bytes)
+- [x] tests/test_voice_tts.py - Testes do TextToSpeech (inicialização, load_model, synthesize, synthesize_and_play)
+- [x] tests/test_voice_wake_word.py - Testes do WakeWordDetector (inicialização, callback, escuta, detecção, process_audio)
+- [x] tests/test_voice_audio_utils.py - Testes de record_audio, convert_audio_format, validate_audio_file, list_audio_devices
+- [x] tests/test_voice_conversation.py - Testes do VoiceConversation (start/stop, process_voice_input, auto_wake)
+
+## Dependências Instaladas
+
+- [x] faster-whisper 1.2.1
+- [x] piper-tts 1.8.0
+- [x] ctranslate2 4.9.0
+- [x] onnxruntime 1.32.0
+
+Nota: Busca vetorial (ChromaDB) da Phase 2 está pendente como ajuste futuro. Fase 3 foca exclusivamente em voz conforme disciplina de fase.
+
+--- tivo:
 Permitir interação por voz.
 
 ## Speech To Text
 
-- [ ] Integrar Faster-Whisper
-- [ ] Capturar microfone
+- [x] Integrar Faster-Whisper
+- [x] Capturar microfone (via sounddevice em audio_utils.record_audio)
 
 ## Text To Speech
 
-- [ ] Integrar Piper
-- [ ] Criar vozes configuráveis
+- [x] Integrar Piper
+- [x] Criar vozes configuráveis (model_path, config_path configuráveis)
 
 ## Wake Word
 
-- [ ] Detectar "Jarvis"
-- [ ] Detectar "Hermes"
+- [x] Detectar "Jarvis"
+- [x] Detectar "Hermes"
 
 ## Conversação
 
-- [ ] Conversação contínua
-- [ ] Interrupção por voz
-- [ ] Fila de comandos
+- [x] Conversação contínua (VoiceConversation com start/stop)
+- [ ] Interrupção por voz - Pendente para ajuste futuro
+- [ ] Fila de comandos - Pendente para ajuste futuro
 
 ---
 
@@ -109,20 +184,22 @@ Permitir interação por voz.
 Objetivo:
 Dar capacidade de enxergar o computador.
 
+Status: em implementação.
+
 ## Captura
 
-- [ ] Screenshot
+- [x] Screenshot - Implementado em jarvis/vision/screenshot.py
 - [ ] Captura de janela específica
 - [ ] Captura de múltiplos monitores
 
 ## OCR
 
-- [ ] EasyOCR
+- [x] EasyOCR - Implementado em jarvis/vision/ocr.py
 - [ ] Tesseract
 
 ## Visão
 
-- [ ] Leitura de imagens
+- [x] Leitura de imagens - Implementado em jarvis/vision/image_reader.py
 - [ ] Leitura de documentos
 - [ ] Identificação de elementos visuais
 - [ ] Interpretação de telas

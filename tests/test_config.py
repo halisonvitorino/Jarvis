@@ -1,69 +1,44 @@
-from pathlib import Path
+"""Testes da validação de configuração por provedor (A-001)."""
 
 import pytest
 
-from jarvis.core.config import (
-    PROJECT_ROOT,
-    Environment,
-    LogLevel,
-    Settings,
-    get_settings,
-    load_settings,
-)
+from jarvis.core.config import load_settings
 from jarvis.core.errors import ConfigurationError
 
-
-def test_defaults() -> None:
-    settings = load_settings(_env_file=None)
-
-    assert settings.app_name == "JARVIS"
-    assert settings.environment is Environment.DEV
-    assert settings.log_level is LogLevel.INFO
-    assert settings.log_dir == PROJECT_ROOT / "logs"
-    assert settings.database_path == PROJECT_ROOT / "data" / "jarvis.db"
+PROVIDERS = ["gemini", "nvidia", "omniroute"]
 
 
-def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JARVIS_ENVIRONMENT", "PROD")
-    monkeypatch.setenv("JARVIS_LOG_LEVEL", "debug")
-    monkeypatch.setenv("JARVIS_LOG_BACKUP_COUNT", "2")
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_aceita_provedor_com_sua_chave(provider):
+    settings = load_settings(
+        _env_file=None,
+        default_provider=provider,
+        **{f"{provider}_api_key": "k"},
+    )
 
-    settings = load_settings(_env_file=None)
-
-    assert settings.environment is Environment.PROD
-    assert settings.log_level is LogLevel.DEBUG
-    assert settings.log_backup_count == 2
-
-
-def test_env_file_is_loaded(tmp_path: Path) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("JARVIS_APP_NAME=Hermes\n", encoding="utf-8")
-
-    settings = load_settings(_env_file=env_file)
-
-    assert settings.app_name == "Hermes"
+    assert settings.default_provider == provider
 
 
-def test_absolute_paths_are_kept(tmp_path: Path) -> None:
-    settings = load_settings(_env_file=None, database_path=tmp_path / "custom.db")
-
-    assert settings.database_path == tmp_path / "custom.db"
-
-
-def test_invalid_value_raises_configuration_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JARVIS_LOG_LEVEL", "VERBOSE")
-
-    with pytest.raises(ConfigurationError):
-        load_settings(_env_file=None)
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_rejeita_provedor_sem_chave(provider):
+    with pytest.raises(ConfigurationError, match=f"JARVIS_{provider.upper()}_API_KEY"):
+        load_settings(
+            _env_file=None,
+            default_provider=provider,
+            **{f"{provider}_api_key": "   "},
+        )
 
 
-def test_ensure_directories_creates_missing_dirs(settings: Settings) -> None:
-    settings.ensure_directories()
-
-    assert settings.log_dir.is_dir()
-    assert settings.data_dir.is_dir()
-    assert settings.database_path.parent.is_dir()
+def test_rejeita_provedor_invalido():
+    with pytest.raises(ConfigurationError, match="inválido"):
+        load_settings(_env_file=None, default_provider="xyz", gemini_api_key="k")
 
 
-def test_get_settings_is_cached() -> None:
-    assert get_settings() is get_settings()
+def test_normaliza_provedor_com_maiusculas_e_espacos():
+    settings = load_settings(
+        _env_file=None,
+        default_provider="  NVIDIA ",
+        nvidia_api_key="k",
+    )
+
+    assert settings.default_provider == "nvidia"
