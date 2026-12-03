@@ -90,6 +90,7 @@ resposta inteira em um único delta (mesmo envelope).
 | `unknown_type`         | `type` válido no protocolo, mas não no endpoint             | não              |
 | `invalid_message`      | `user_text` com `text` vazio                                | não              |
 | `session_not_found`    | `session_id` enviado não existe                             | não              |
+| `session_limit`        | Limite de sessões atingido ao criar uma sessão nova          | não              |
 | `provider_unavailable` | Todos os provedores de IA falharam durante o turno          | não              |
 
 Somente falha de `Origin` (close 1008) e desconexão do cliente encerram o

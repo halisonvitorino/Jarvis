@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from jarvis.brain.session_manager import SessionLimitError
 from jarvis.ui.api import create_app
 
 ORIGEM_LOCAL = "http://127.0.0.1:8000"
@@ -50,6 +51,13 @@ class _ManagerChat:
                 "model": "fake",
             },
         }
+
+
+class _ManagerNoLimite(_ManagerChat):
+    """Manager cujo limite de sessões já foi atingido."""
+
+    def create_session(self, title: str = "Nova conversa") -> _Sessao:
+        raise SessionLimitError("Limite de conversas atingido. Reinicie o serviço local.")
 
 
 def _app(manager: Any = None) -> Any:
@@ -177,6 +185,22 @@ def test_sem_session_id_cria_sessao_nova(make_client) -> None:
 
     assert estado["type"] == "state"
     assert estado["session_id"] == "nova-1"
+
+
+def test_limite_de_sessoes_gera_erro_estruturado(make_client) -> None:
+    """Sessão nova além do limite vira `error`/`session_limit`, sem fechar o socket."""
+    with _conectar(make_client(_app(_ManagerNoLimite()))) as ws:
+        assert _receber(ws)["type"] == "hello"
+        _enviar(ws, type="user_text", text="oi")
+        erro = _receber(ws)
+
+        assert erro["type"] == "error"
+        assert erro["code"] == "session_limit"
+        assert "Limite de conversas" in erro["message"]
+
+        # A conexão continua utilizável.
+        _enviar(ws, type="ping")
+        assert _receber(ws) == {"v": 1, "type": "pong"}
 
 
 def test_texto_vazio_gera_erro_de_mensagem(make_client) -> None:

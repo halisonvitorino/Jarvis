@@ -18,6 +18,7 @@ import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from jarvis.brain.conversation_manager import ConversationManager
+from jarvis.brain.session_manager import SessionLimitError
 from jarvis.ui.middlewares import is_allowed_ws_origin
 from jarvis.ui.voice_analysis import compute_bands, compute_volume
 from jarvis.ui.ws_protocol import (
@@ -151,6 +152,13 @@ def build_ws_router(
                                     "encontrada."
                                 ),
                             )
+                        )
+                        continue
+                    except SessionLimitError as exc:
+                        # Limite de sessões: erro estruturado, sem derrubar o
+                        # socket (antes virava exceção não tratada no handler).
+                        await websocket.send_text(
+                            dumps("error", code="session_limit", message=str(exc))
                         )
                         continue
 
