@@ -1,6 +1,6 @@
 """Cérebro conversacional do JARVIS.
 
-O ``ConversationManager`` conhece apenas a abstração ``AIClient`` e a fábrica
+O ``ConversationManager`` conhece apenas a abstração ``AIClient`` e o registro
 ``ProviderRegistry`` (B-004): nenhum cliente concreto é importado aqui.
 """
 
@@ -18,9 +18,10 @@ from jarvis.brain.session_manager import ChatMessage, ChatSession, SessionManage
 from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
 from jarvis.core.retry import retry_with_backoff
-from jarvis.integrations.ai_client import AIClient, NonRetryableError
+from jarvis.integrations.ai_client import NonRetryableError
 from jarvis.integrations.provider_registry import (
     ProviderRegistry,
+    ProviderSpec,
     build_default_registry,
 )
 from jarvis.memory import MemoryManager
@@ -51,33 +52,25 @@ class ConversationManager:
         repr=False,
     )
     _completed_requests_lock: Lock = field(default_factory=Lock, init=False, repr=False)
-    _provider_clients: dict[str, AIClient] = field(
-        default_factory=dict, init=False, repr=False
-    )
 
     def __post_init__(self) -> None:
         self.model_router = ModelRouter(
             provider=self.settings.default_provider,
             primary_model=self.settings.gemini_model,
-            fallback_model=self.settings.gemini_model,
             nvidia_model=self.settings.nvidia_model,
             omniroute_model=self.settings.omniroute_model,
         )
-        self.registry = self.registry or build_default_registry(self.settings)
+        registry = self.registry or build_default_registry(self.settings)
+        self.registry = registry
         self.memory_manager = MemoryManager(session_manager=self.session_manager)
 
-        # O roteador aprende os modelos da fábrica: um provedor novo registrado
-        # aqui já resolve modelo sem alterar o cérebro (B-004).
-        for name in self.registry.names():
-            model = self.registry.model(name)
-            if model:
-                self.model_router.register_model(name, model)
-
-        provider_order = [self.settings.default_provider]
-        for name in self.registry.names():
-            if name not in provider_order:
-                provider_order.append(name)
-        self.model_router.set_providers(provider_order)
+        # O roteador aprende os modelos do registro: um provedor novo já resolve
+        # modelo sem alterar o cérebro (B-004).
+        for name in registry.names():
+            self.model_router.register_model(name, registry.spec(name).model)
+        self.model_router.set_providers(
+            list(dict.fromkeys([self.settings.default_provider, *registry.names()]))
+        )
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         return self.session_manager.create_session(title)
@@ -103,30 +96,25 @@ class ConversationManager:
             return self._session_locks.setdefault(session_id, RLock())
 
     # ------------------------------------------------------------------
-    # Provedores (fábrica + fallback)
+    # Provedores (registro + fallback)
     # ------------------------------------------------------------------
-    def _client_for(self, provider: str) -> AIClient:
-        """Devolve o cliente do provedor, criando-o pela fábrica na 1ª vez."""
-        client = self._provider_clients.get(provider)
-        if client is not None:
-            return client
-        if self.registry is None or not self.registry.is_registered(provider):
-            raise ValueError(f"Provedor desconhecido: {provider}")
-        client = self.registry.create(provider)
-        self._provider_clients[provider] = client
-        return client
+    def _provider(self, provider: str) -> ProviderSpec:
+        """Especificação do provedor, exigindo que esteja disponível."""
+        assert self.registry is not None  # definido em __post_init__
+        spec = self.registry.spec(provider)
+        if not spec.client.is_available():
+            raise spec.error_type(
+                f"Provedor {provider} nao esta disponível (sem configuracao)"
+            )
+        return spec
 
     def _provider_sequence(self, start_provider: str | None = None) -> list[str]:
         """Ordem de tentativa, começando pelo provedor pedido (se houver)."""
-        fallback = [self.settings.default_provider]
-        if self.registry is not None:
-            fallback.extend(self.registry.names())
-        provider_order = self.model_router.providers or fallback
-        ordered = list(dict.fromkeys(provider_order))
-        if start_provider and start_provider in ordered:
-            index = ordered.index(start_provider)
-            return ordered[index:] + ordered[:index]
-        return ordered
+        providers = self.model_router.providers
+        if start_provider in providers:
+            index = providers.index(start_provider)
+            return providers[index:] + providers[:index]
+        return providers
 
     def _generate_with_provider(
         self,
@@ -149,15 +137,7 @@ class ConversationManager:
         Raises:
             AIClientError: Se o provedor nao estiver disponível ou falhar.
         """
-        client = self._client_for(provider)
-
-        # Verificar disponibilidade antes de tentar
-        if not client.is_available():
-            exc_type = self.registry.error_type(provider) if self.registry else RuntimeError
-            raise exc_type(
-                f"Provedor {provider} nao esta disponível (sem configuracao)"
-            )
-
+        spec = self._provider(provider)
         kwargs = {
             "prompt": prompt,
             "system_prompt": system_prompt,
@@ -175,7 +155,7 @@ class ConversationManager:
             non_retryable_exceptions=(NonRetryableError,),
         )
         def _generate_with_retry() -> str:
-            return client.generate(model=model, **kwargs)
+            return spec.client.generate(model=model, **kwargs)
 
         return _generate_with_retry()
 
@@ -192,14 +172,8 @@ class ConversationManager:
         que entrega a resposta inteira em um delta. Sem retry: repetir um
         stream já iniciado duplicaria texto no cliente.
         """
-        client = self._client_for(provider)
-        if not client.is_available():
-            exc_type = self.registry.error_type(provider) if self.registry else RuntimeError
-            raise exc_type(
-                f"Provedor {provider} nao esta disponível (sem configuracao)"
-            )
-
-        yield from client.generate_stream(
+        spec = self._provider(provider)
+        yield from spec.client.generate_stream(
             prompt=prompt,
             system_prompt=system_prompt,
             model=model,
@@ -388,45 +362,38 @@ class ConversationManager:
             start_provider = self.settings.default_provider
 
             parts: list[str] = []
-            used_provider = start_provider
-            completed = False
+            used_provider: str | None = None
             last_error: Exception | None = None
 
             for provider in self._provider_sequence(start_provider):
                 model = self.model_router.resolve_model(provider)
-                yielded = False
                 try:
                     for delta in self._generate_stream_with_provider(
                         provider, model, prompt, system_prompt
                     ):
-                        if not delta:
-                            continue
-                        yielded = True
-                        parts.append(delta)
-                        yield {"type": "delta", "text": delta}
+                        if delta:
+                            parts.append(delta)
+                            yield {"type": "delta", "text": delta}
                 except Exception as exc:  # noqa: BLE001 - fallback por provedor
-                    last_error = exc
-                    logger.warning(
-                        "Provedor %s falhou no streaming: %s", provider, exc
-                    )
-                    if yielded:
+                    if parts:
                         # Deltas já entregues ao cliente: repetir duplicaria.
                         raise RuntimeError(
                             f"Falha ao transmitir a resposta de {provider}: {exc}"
                         ) from exc
-                    parts.clear()
+                    last_error = exc
+                    logger.warning(
+                        "Provedor %s falhou no streaming: %s", provider, exc
+                    )
                     continue
 
                 if parts:
                     used_provider = provider
-                    completed = True
                     break
-                parts.clear()
                 last_error = last_error or RuntimeError(
                     f"Provedor {provider} não retornou texto"
                 )
 
-            if not completed:
+            if used_provider is None:
                 error_msg = "Todos os provedores de IA estao indisponíveis"
                 if last_error:
                     error_msg += f" (ultimo erro: {last_error})"

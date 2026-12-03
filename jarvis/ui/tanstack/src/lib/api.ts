@@ -16,15 +16,9 @@ export const API_BASE: string = trimTrailingSlash(
   env["VITE_JARVIS_API"] || pageOrigin(),
 );
 
-const resolveWebsocketUrl = (): string => {
-  const configured = env["VITE_JARVIS_WS"];
-  if (configured) return configured;
-  const base = API_BASE || pageOrigin();
-  if (!base) return "/ws/chat";
-  return `${base.replace(/^http/, "ws")}/ws/chat`;
-};
-
-export const WS_URL: string = resolveWebsocketUrl();
+/** WebSocket de chat: explícito ou derivado da origem da API. */
+export const WS_URL: string =
+  env["VITE_JARVIS_WS"] || `${API_BASE.replace(/^http/, "ws")}/ws/chat`;
 
 /** Versão do envelope do protocolo WebSocket (docs/protocolo-ws.md). */
 export const PROTOCOL_VERSION = 1;

@@ -121,13 +121,19 @@ def create_test_manager(provider: str = "gemini") -> ConversationManager:
         omniroute_api_key="test-key",
     )
     manager = ConversationManager(settings=settings)
-    manager._provider_clients.update(
-        {
-            "gemini": MockProviderClient("Resposta simulada do Gemini"),
-            "nvidia": MockProviderClient("Resposta simulada da NVIDIA"),
-            "omniroute": MockProviderClient("Resposta simulada do Omniroute"),
-        }
-    )
+    respostas = {
+        "gemini": "Resposta simulada do Gemini",
+        "nvidia": "Resposta simulada da NVIDIA",
+        "omniroute": "Resposta simulada do Omniroute",
+    }
+    for provider, resposta in respostas.items():
+        anterior = manager.registry.spec(provider)
+        manager.registry.register(
+            provider,
+            MockProviderClient(resposta),
+            error_type=anterior.error_type,
+            model=anterior.model,
+        )
     return manager
 
 

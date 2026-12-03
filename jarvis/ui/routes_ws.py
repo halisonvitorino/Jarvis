@@ -277,26 +277,22 @@ async def _stream_simulated_audio(websocket: WebSocket, response_text: str) -> N
     O TTS real não entrega áudio por este WebSocket (fase futura); aqui só
     geramos um envelope com o mesmo formato esperado pelo frontend.
     """
-    words = response_text.split()
-    duration = max(1.0, len(words) * 0.15)  # ~150ms por palavra
-    start_time = time.time()
+    duration = max(1.0, len(response_text.split()) * 0.15)  # ~150ms por palavra
+    deadline = time.monotonic() + duration
 
-    while time.time() - start_time < duration:
-        elapsed = time.time() - start_time
-        env = max(
-            0,
-            math.sin(elapsed * 9) * 0.5 + math.sin(elapsed * 23) * 0.3 + 0.35,
-        )
+    while (elapsed := deadline - time.monotonic()) > 0:
+        t = duration - elapsed
+        env = max(0.0, math.sin(t * 9) * 0.5 + math.sin(t * 23) * 0.3 + 0.35)
         rms = min(1.0, env * (0.6 + random.random() * 0.4))
+        bands = [
+            min(
+                1.0,
+                rms
+                * math.exp(-((i - 3.5) ** 2) / 4)
+                * (0.75 + random.random() * 0.35),
+            )
+            for i in range(8)
+        ]
 
-        pitch = 170  # default "medio" pitch
-        bands = []
-        for indice in range(8):
-            center = 3.5
-            peso = math.exp(-((indice - center) ** 2) / 4)
-            bands.append(min(1.0, rms * peso * (0.75 + random.random() * 0.35)))
-
-        await websocket.send_text(
-            dumps("audio", rms=rms, bands=bands, pitch=pitch)
-        )
+        await websocket.send_text(dumps("audio", rms=rms, bands=bands, pitch=170))
         await asyncio.sleep(0.033)  # ~30fps

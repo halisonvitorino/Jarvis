@@ -14,7 +14,6 @@ PROTOCOL_VERSION = 1
 SERVER_MESSAGE_TYPES = frozenset(
     {"hello", "state", "transcript", "caption", "audio", "error", "pong"}
 )
-CLIENT_MESSAGE_TYPES = frozenset({"user_text", "audio", "ping"})
 
 
 class ProtocolError(ValueError):

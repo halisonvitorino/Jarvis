@@ -1,4 +1,4 @@
-"""Fábrica de provedores e desacoplamento do cérebro (B-004)."""
+"""Registro de provedores e desacoplamento do cérebro (B-004)."""
 
 from __future__ import annotations
 
@@ -64,33 +64,29 @@ def _settings() -> Any:
     )
 
 
-def test_registro_cria_e_reaproveita_a_instancia() -> None:
+def test_registro_guarda_cliente_e_metadados() -> None:
     registry = ProviderRegistry()
-    registry.register("fake", lambda: _ClienteFake(), model="fake-1")
+    cliente = _ClienteFake()
+    registry.register("fake", cliente, model="fake-1")
 
-    primeiro = registry.create("fake")
-    segundo = registry.create("fake")
+    spec = registry.spec("fake")
 
-    assert primeiro is segundo
+    assert spec.client is cliente
+    assert spec.model == "fake-1"
+    assert spec.error_type is AIClientError
     assert registry.names() == ["fake"]
-    assert registry.model("fake") == "fake-1"
-    assert "fake" in registry
-    assert len(registry) == 1
 
 
-def test_provedor_desconhecido_da_erase() -> None:
-    registry = ProviderRegistry()
-
+def test_provedor_desconhecido_da_erro() -> None:
     with pytest.raises(UnknownProviderError):
-        registry.create("inexistente")
-    assert registry.error_type("inexistente") is AIClientError
+        ProviderRegistry().spec("inexistente")
 
 
 def test_registro_padrao_tem_os_quatro_provedores() -> None:
     registry = build_default_registry(_settings())
 
     assert registry.names() == ["gemini", "nvidia", "omniroute", "ollama"]
-    assert registry.model("ollama") == "llama3.2"
+    assert registry.spec("ollama").model == "llama3.2"
 
 
 def test_conversation_manager_nao_importa_clientes_concretos() -> None:
@@ -101,7 +97,7 @@ def test_conversation_manager_nao_importa_clientes_concretos() -> None:
     assert "ProviderRegistry" in fonte
 
 
-def test_provedor_novo_exige_apenas_registro_na_fabrica(
+def test_provedor_novo_exige_apenas_registro(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conversation = ConversationManager(settings=_settings())
@@ -114,18 +110,17 @@ def test_provedor_novo_exige_apenas_registro_na_fabrica(
     monkeypatch.setattr(memory, "_create_embedding", lambda text: [0.1, 0.2])
     conversation.memory_manager = memory
 
-    cliente = _ClienteFake("resposta via fábrica")
+    cliente = _ClienteFake("resposta via registro")
     registry = ProviderRegistry()
-    registry.register("fake", lambda: cliente, model="fake-model")
+    registry.register("fake", cliente, model="fake-model")
     conversation.registry = registry
-    conversation._provider_clients.clear()
     conversation.model_router.register_model("fake", "fake-model")
     conversation.model_router.set_providers(["fake"])
 
     sessao = conversation.create_session("Fábrica")
     resultado = conversation.chat(sessao.id, "oi")
 
-    assert resultado["response"] == "resposta via fábrica"
+    assert resultado["response"] == "resposta via registro"
     assert resultado["model"] == "fake-model"
     assert cliente.chamadas == 1
 

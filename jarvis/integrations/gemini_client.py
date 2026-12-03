@@ -92,15 +92,7 @@ class GeminiClient(AIClient):
                 body = json.loads(response_bytes.decode("utf-8"))
 
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8")[:200]
-            # HTTP 429 = quota exceeded, não deve fazer retry
-            if e.code == 429:
-                raise NonRetryableError(
-                    f"Quota do Gemini excedida (HTTP 429): {error_body}"
-                ) from e
-            raise GeminiError(
-                f"A solicitação ao Gemini falhou (HTTP {e.code}): {error_body}"
-            ) from e
+            self._raise_http_error(e)
         except urllib.error.URLError as e:
             raise GeminiError(f"Erro de conexão ao Gemini: {e}") from e
         except Exception as e:
@@ -196,16 +188,21 @@ class GeminiClient(AIClient):
                     if delta:
                         yield delta
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8")[:200]
-            if e.code == 429:
-                raise NonRetryableError(
-                    f"Quota do Gemini excedida (HTTP 429): {error_body}"
-                ) from e
-            raise GeminiError(
-                f"A solicitação ao Gemini falhou (HTTP {e.code}): {error_body}"
-            ) from e
+            self._raise_http_error(e)
         except urllib.error.URLError as e:
             raise GeminiError(f"Erro de conexão ao Gemini: {e}") from e
+
+    @staticmethod
+    def _raise_http_error(exc: urllib.error.HTTPError) -> None:
+        """Mapeia o erro HTTP do Gemini (429 não deve sofrer retry)."""
+        error_body = exc.read().decode("utf-8")[:200]
+        if exc.code == 429:
+            raise NonRetryableError(
+                f"Quota do Gemini excedida (HTTP 429): {error_body}"
+            ) from exc
+        raise GeminiError(
+            f"A solicitação ao Gemini falhou (HTTP {exc.code}): {error_body}"
+        ) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Gemini está configurada."""
