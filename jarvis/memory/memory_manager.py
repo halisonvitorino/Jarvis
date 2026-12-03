@@ -15,6 +15,8 @@ Princípios ASD-STE100:
 from __future__ import annotations
 
 import logging
+import time
+from threading import Lock
 from typing import Any, Optional, List
 from uuid import uuid4
 
@@ -30,8 +32,63 @@ logger = logging.getLogger(__name__)
 # desfazia a consolidação feita por ``scripts/reconcile_memory.py``.
 PROFILE_KEY = "default"
 
-# Embedding model loaded lazily to avoid heavy import at startup
+# Embedding model loaded lazily to avoid heavy import at startup.
+# The import of ``sentence_transformers`` takes about 25 s on Windows. The lock
+# keeps two threads from loading the model at the same time.
 _embedding_model = None
+_embedding_model_lock = Lock()
+
+
+def _load_embedding_model() -> Any:
+    """Return the embedding model, loading it one time.
+
+    Returns:
+        The ``SentenceTransformer`` instance for 'all-MiniLM-L6-v2'.
+
+    Raises:
+        RuntimeError: If ``sentence-transformers`` is not installed.
+    """
+    global _embedding_model
+    if _embedding_model is not None:
+        return _embedding_model
+
+    with _embedding_model_lock:
+        if _embedding_model is None:
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError as exc:
+                logger.error("sentence-transformers not installed: %s", exc)
+                raise RuntimeError(
+                    "sentence-transformers is required for real embeddings. "
+                    "Install with: pip install sentence-transformers"
+                ) from exc
+
+            _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+            logger.info("Embedding model 'all-MiniLM-L6-v2' loaded")
+
+    return _embedding_model
+
+
+def warm_up_embeddings() -> bool:
+    """Load the embedding model before the first chat turn.
+
+    The import of ``sentence_transformers`` plus the model load takes about
+    30 s on Windows. This cost was paid inside the first ``semantic_search``,
+    so the first delta of ``/ws/chat`` waited for it. Call this function in a
+    background thread at server startup to move the cost out of the turn.
+
+    Returns:
+        True when the model is ready, False when loading failed.
+    """
+    start = time.perf_counter()
+    try:
+        _load_embedding_model()
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning("Embedding warm-up failed: %s", exc)
+        return False
+
+    logger.info("Embedding warm-up finished in %.1f s", time.perf_counter() - start)
+    return True
 
 
 class MemoryManager:
@@ -246,19 +303,6 @@ class MemoryManager:
         Returns:
             List of floating point values representing the embedding (384 dimensions)
         """
-        global _embedding_model
-        if _embedding_model is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-
-                _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-                logger.info("Embedding model 'all-MiniLM-L6-v2' loaded")
-            except ImportError as exc:
-                logger.error("sentence-transformers not installed: %s", exc)
-                raise RuntimeError(
-                    "sentence-transformers is required for real embeddings. "
-                    "Install with: pip install sentence-transformers"
-                ) from exc
-
-        embedding = _embedding_model.encode(text, convert_to_numpy=True)
+        model = _load_embedding_model()
+        embedding = model.encode(text, convert_to_numpy=True)
         return embedding.tolist()

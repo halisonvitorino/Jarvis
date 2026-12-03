@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 from fastapi import FastAPI
@@ -21,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.core.bootstrap import bootstrap
+from jarvis.memory.memory_manager import warm_up_embeddings
 from jarvis.ui.middlewares import (
     LOCAL_DEV_ORIGIN_REGEX,
     MAX_REQUEST_BODY_BYTES,
@@ -44,6 +46,15 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         nonlocal tts
         bootstrap()
+
+        # O import de ``sentence_transformers`` leva cerca de 25 s nesta máquina
+        # e a carga do modelo mais 4 s. Rodar em segundo plano tira essa espera
+        # do primeiro delta de ``/ws/chat`` e deixa o servidor aceitar conexões.
+        Thread(
+            target=warm_up_embeddings,
+            name="jarvis-embedding-warmup",
+            daemon=True,
+        ).start()
 
         if tts is None and load_tts:
             # Aponta para a pasta 'data' na raiz do projeto (3 níveis acima de api.py)
