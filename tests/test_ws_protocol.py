@@ -158,6 +158,36 @@ def test_tipo_desconhecido_gera_erro_sem_fechar(make_client) -> None:
     assert pong == {"v": 1, "type": "pong"}
 
 
+def test_mensagem_grande_demais_gera_erro_e_mantem_conexao(make_client) -> None:
+    """Limite de tamanho do socket: erro estruturado, sem derrubar a conexão."""
+    from jarvis.ui.ws_protocol import MAX_WS_MESSAGE_BYTES
+
+    manager = _ManagerChat()
+    with _conectar(make_client(_app(manager))) as ws:
+        assert _receber(ws)["type"] == "hello"
+        ws.send_text("x" * (MAX_WS_MESSAGE_BYTES + 1))
+        erro = _receber(ws)
+
+        assert erro["type"] == "error"
+        assert erro["code"] == "message_too_large"
+
+        _enviar(ws, type="ping")
+        assert _receber(ws) == {"v": 1, "type": "pong"}
+
+    assert manager.chat_recebido == []
+
+
+def test_versao_nao_suportada_informa_as_aceitas(make_client) -> None:
+    with _conectar(make_client(_app())) as ws:
+        assert _receber(ws)["type"] == "hello"
+        ws.send_text(json.dumps({"v": 2, "type": "user_text", "text": "oi"}))
+        erro = _receber(ws)
+
+    assert erro["code"] == "unsupported_version"
+    assert "v=1" in erro["message"]
+    assert "v=2" not in erro["message"]
+
+
 def test_sessao_inexistente_gera_erro_estruturado(make_client) -> None:
     manager = _ManagerChat()
     with _conectar(make_client(_app(manager))) as ws:

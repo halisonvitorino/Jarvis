@@ -91,6 +91,7 @@ resposta inteira em um único delta (mesmo envelope).
 | `invalid_message`      | `user_text` com `text` vazio                                | não              |
 | `session_not_found`    | `session_id` enviado não existe                             | não              |
 | `session_limit`        | Limite de sessões atingido ao criar uma sessão nova          | não              |
+| `message_too_large`     | Mensagem maior que 64 KiB (mesmo limite do corpo HTTP)       | não              |
 | `provider_unavailable` | Todos os provedores de IA falharam durante o turno          | não              |
 
 Somente falha de `Origin` (close 1008) e desconexão do cliente encerram o
@@ -115,6 +116,8 @@ socket.
 ## 6. Compatibilidade
 
 A versão é explícita no envelope para permitir evolução sem quebrar clientes.
-Ao introduzir a v2, o servidor poderá aceitar `v: 1` (legado) e negociar a nova
-versão pelo `hello`. Hoje apenas `v: 1` é aceito; qualquer outro valor gera
-`error`/`unsupported_version`.
+O servidor aceita hoje apenas `v: 1` (`SUPPORTED_VERSIONS` em
+`ws_protocol.py`). Outro valor gera `error`/`unsupported_version`, e a mensagem
+do erro lista as versões aceitas (`v=1`). Ao introduzir a v2, basta acrescentá-la
+à lista: clientes antigos continuam aceitos e a mensagem de erro passa a
+anunciar as duas, sem fechar a conexão e sem quebrar cliente existente.

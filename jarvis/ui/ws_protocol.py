@@ -10,6 +10,10 @@ import json
 from typing import Any
 
 PROTOCOL_VERSION = 1
+#: Versões que este servidor aceita. A negociação futura usa esta lista.
+SUPPORTED_VERSIONS = (1,)
+#: Maior mensagem aceita no socket (mesmo limite do corpo HTTP).
+MAX_WS_MESSAGE_BYTES = 65536
 
 SERVER_MESSAGE_TYPES = frozenset(
     {"hello", "state", "transcript", "caption", "audio", "error", "pong"}
@@ -39,13 +43,32 @@ def dumps(message_type: str, **payload: Any) -> str:
     return json.dumps(envelope(message_type, **payload), ensure_ascii=False)
 
 
+def check_message_size(raw: str) -> None:
+    """Recusa mensagem maior que ``MAX_WS_MESSAGE_BYTES`` (UTF-8).
+
+    O corpo HTTP já tem limite; sem este o socket aceitaria uma mensagem sem
+    teto (um ``audio`` gigante derrubaria o processo).
+
+    Raises:
+        ProtocolError: ``message_too_large`` com o limite no payload.
+    """
+    size = len(raw.encode("utf-8"))
+    if size > MAX_WS_MESSAGE_BYTES:
+        raise ProtocolError(
+            "message_too_large",
+            f"Mensagem maior que o limite de {MAX_WS_MESSAGE_BYTES} bytes.",
+        )
+
+
 def parse_client_message(raw: str) -> dict[str, Any]:
     """Valida o envelope de uma mensagem do cliente.
 
     Raises:
         ProtocolError: JSON inválido, envelope não-objeto, versão diferente de
-            1 ou ``type`` ausente/não-string.
+            1, ``type`` ausente/não-string ou mensagem grande demais.
     """
+    check_message_size(raw)
+
     try:
         message = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -56,10 +79,11 @@ def parse_client_message(raw: str) -> dict[str, Any]:
             "invalid_envelope", "Mensagem deve ser um objeto JSON."
         )
 
-    if message.get("v") != PROTOCOL_VERSION:
+    if message.get("v") not in SUPPORTED_VERSIONS:
         raise ProtocolError(
             "unsupported_version",
-            f"Versão de protocolo não suportada (esperado v={PROTOCOL_VERSION}).",
+            f"Versão de protocolo não suportada (aceitas: "
+            f"{', '.join(f'v={item}' for item in SUPPORTED_VERSIONS)}).",
         )
 
     message_type = message.get("type")
