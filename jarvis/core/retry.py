@@ -31,7 +31,12 @@ def retry_with_backoff(
 
     Returns:
         Funcao decorada com retry.
+
+    Raises:
+        ValueError: Se ``max_retries`` for negativo (nenhuma tentativa rodaria).
     """
+    if max_retries < 0:
+        raise ValueError("max_retries nao pode ser negativo")
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
         @functools.wraps(func)
@@ -67,7 +72,11 @@ def retry_with_backoff(
                             func.__name__,
                             exc,
                         )
-            raise last_exception  # type: ignore[misc]
+            if last_exception is None:  # defensivo: laco terminou sem erro
+                raise RuntimeError(
+                    f"Retry de {func.__name__} terminou sem excecao capturada."
+                )
+            raise last_exception
 
         return wrapper
 
