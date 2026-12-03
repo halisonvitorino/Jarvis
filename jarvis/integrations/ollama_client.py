@@ -9,6 +9,7 @@ from typing import Any
 from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
+    NonRetryableError,
     iter_sse_payloads,
     openai_sse_delta,
 )
@@ -199,6 +200,8 @@ class OmnirouteClient(AIClient):
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise OmnirouteError("A resposta do Omniroute excede o limite permitido.")
                 body = json.loads(response_bytes.decode("utf-8"))
+        except error.HTTPError as exc:
+            self._raise_http_error(exc)
         except (
             error.URLError,
             OSError,
@@ -248,8 +251,22 @@ class OmnirouteClient(AIClient):
                     delta = openai_sse_delta(chunk)
                     if delta:
                         yield delta
+        except error.HTTPError as exc:
+            self._raise_http_error(exc)
         except (error.URLError, OSError) as exc:
             raise OmnirouteError("A solicitação ao Omniroute falhou.") from exc
+
+    @staticmethod
+    def _raise_http_error(exc: error.HTTPError) -> None:
+        """Mapeia o erro HTTP do Omniroute (429 nao deve sofrer retry)."""
+        error_body = exc.read().decode("utf-8", errors="replace")[:200]
+        if exc.code == 429:
+            raise NonRetryableError(
+                f"Quota do Omniroute excedida (HTTP 429): {error_body}"
+            ) from exc
+        raise OmnirouteError(
+            f"A solicitação ao Omniroute falhou (HTTP {exc.code}): {error_body}"
+        ) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Omniroute está configurada."""

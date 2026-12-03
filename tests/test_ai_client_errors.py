@@ -7,6 +7,10 @@ que o ``except`` de `/api/chat` precisa checar ``AIClientError`` antes do
 
 from __future__ import annotations
 
+import io
+import urllib.error
+import urllib.request
+
 import pytest
 
 from jarvis.integrations.ai_client import AIClient, AIClientError, NonRetryableError
@@ -65,6 +69,64 @@ def test_clientes_com_chave_estao_disponiveis() -> None:
     assert GeminiClient(api_key="chave", model="gemini-pro").is_available() is True
     assert NvidiaClient(api_key="chave", model="modelo").is_available() is True
     assert OmnirouteClient(api_key="chave").is_available() is True
+
+
+def _http_error(codigo: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        "https://exemplo.invalid/v1/chat/completions",
+        codigo,
+        "erro",
+        None,
+        io.BytesIO(b'{"error": "quota excedida"}'),
+    )
+
+
+def test_nvidia_429_nao_dispara_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Quota esgotada (429) é definitiva: retry não deve repetir a chamada."""
+    chamadas: list[int] = []
+
+    def urlopen_sempre_429(*args, **kwargs):
+        chamadas.append(1)
+        raise _http_error(429)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen_sempre_429)
+    cliente = NvidiaClient(api_key="chave", model="modelo")
+
+    with pytest.raises(NonRetryableError):
+        cliente.generate("oi")
+
+    assert len(chamadas) == 1
+
+
+def test_omniroute_429_nao_dispara_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    chamadas: list[int] = []
+
+    def urlopen_sempre_429(*args, **kwargs):
+        chamadas.append(1)
+        raise _http_error(429)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen_sempre_429)
+    cliente = OmnirouteClient(api_key="chave")
+
+    with pytest.raises(NonRetryableError):
+        cliente.generate("oi")
+
+    assert len(chamadas) == 1
+
+
+def test_nvidia_erro_500_continua_sendo_erro_do_provedor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Só o 429 é definitivo; outros HTTP continuam erros normais do provedor."""
+
+    def urlopen_500(*args, **kwargs):
+        raise _http_error(500)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen_500)
+    cliente = NvidiaClient(api_key="chave", model="modelo")
+
+    with pytest.raises(NvidiaError):
+        cliente.generate("oi")
 
 
 def test_health_check_com_chave_nao_expoe_a_chave() -> None:

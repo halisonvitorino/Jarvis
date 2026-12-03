@@ -11,6 +11,7 @@ import urllib.request
 from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
+    NonRetryableError,
     iter_sse_payloads,
     openai_sse_delta,
 )
@@ -109,10 +110,7 @@ class NvidiaClient(AIClient):
                 body = json.loads(response_bytes.decode("utf-8"))
 
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8")[:200]
-            raise NvidiaError(
-                f"A solicitação à NVIDIA falhou (HTTP {e.code}): {error_body}"
-            ) from e
+            self._raise_http_error(e)
         except urllib.error.URLError as e:
             raise NvidiaError(f"Erro de conexão à NVIDIA: {e}") from e
         except Exception as e:
@@ -180,12 +178,21 @@ class NvidiaClient(AIClient):
                     if delta:
                         yield delta
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8")[:200]
-            raise NvidiaError(
-                f"A solicitação à NVIDIA falhou (HTTP {e.code}): {error_body}"
-            ) from e
+            self._raise_http_error(e)
         except urllib.error.URLError as e:
             raise NvidiaError(f"Erro de conexão à NVIDIA: {e}") from e
+
+    @staticmethod
+    def _raise_http_error(exc: urllib.error.HTTPError) -> None:
+        """Mapeia o erro HTTP da NVIDIA (429 nao deve sofrer retry)."""
+        error_body = exc.read().decode("utf-8", errors="replace")[:200]
+        if exc.code == 429:
+            raise NonRetryableError(
+                f"Quota da NVIDIA excedida (HTTP 429): {error_body}"
+            ) from exc
+        raise NvidiaError(
+            f"A solicitação à NVIDIA falhou (HTTP {exc.code}): {error_body}"
+        ) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API da NVIDIA está configurada."""
