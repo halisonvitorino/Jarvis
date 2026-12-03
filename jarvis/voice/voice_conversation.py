@@ -39,6 +39,7 @@ class VoiceConversation:
         tts: Optional[TextToSpeech] = None,
         wake_word: Optional[WakeWordDetector] = None,
         auto_wake: bool = False,
+        session_id: Optional[str] = None,
     ) -> None:
         """
         Inicializa a conversa por voz.
@@ -49,12 +50,16 @@ class VoiceConversation:
             tts: Motor de Text-to-Speech.
             wake_word: Detector de palavra-chave.
             auto_wake: Se True, inicia escuta automaticamente.
+            session_id: Sessao existente do ConversationManager. Se None,
+                uma sessao de voz e criada na primeira interacao.
         """
         self.conversation_manager = conversation_manager
         self.stt = stt or SpeechToText()
         self.tts = tts or TextToSpeech()
         self.wake_word = wake_word or WakeWordDetector(stt=self.stt)
         self.auto_wake = auto_wake
+        self.session_id = session_id
+        self._session_ready = False
         self._is_active = False
         logger.info("VoiceConversation inicializado: auto_wake=%s", auto_wake)
 
@@ -80,6 +85,26 @@ class VoiceConversation:
         self.wake_word.stop_listening()
         logger.info("Conversa por voz parada")
 
+    def _resolve_session_id(self) -> str:
+        """Devolve o id da sessao de voz, criando-a na primeira interacao."""
+        if self._session_ready and self.session_id is not None:
+            return self.session_id
+
+        if self.session_id is None:
+            session = self.conversation_manager.create_session("Conversa por voz")
+            self.session_id = session.id
+            logger.info("Sessao de voz criada: %s", self.session_id)
+        else:
+            try:
+                self.conversation_manager.get_session(self.session_id)
+            except KeyError as exc:
+                raise VoiceConversationError(
+                    f"Sessao de voz '{self.session_id}' nao encontrada."
+                ) from exc
+
+        self._session_ready = True
+        return self.session_id
+
     def process_voice_input(self, audio_path: str) -> str:
         """
         Processa entrada de voz: transcreve, envia para ConversationManager e sintetiza resposta.
@@ -96,13 +121,14 @@ class VoiceConversation:
         if not self._is_active:
             raise VoiceConversationError("Conversa por voz nao esta ativa. Use start() primeiro.")
 
+        session_id = self._resolve_session_id()
+
         try:
             # 1. Transcrever audio em texto
             user_text = self.stt.transcribe(audio_path)
             logger.debug("Usuario disse: %s", user_text)
 
             # 2. Enviar para ConversationManager
-            session_id = "voice_session"
             result = self.conversation_manager.chat(
                 session_id=session_id,
                 message=user_text,
