@@ -92,7 +92,7 @@ function Index() {
   const [query, setQuery] = useState("");
   const [now, setNow] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const [sim, setSim] = useState(true);
+  const [sim, setSim] = useState(false);
   const simSpeak = useRef(0);
   const activeRef = useRef("");
   activeRef.current = activeId;
