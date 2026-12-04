@@ -21,83 +21,134 @@ Toda mensagem, nos dois sentidos, é um objeto JSON:
 { "v": 1, "type": "<tipo>", ...campos }
 ```
 
-| Campo  | Tipo   | Obrigatório | Descrição                                        |
-| ------ | ------ | ----------- | ------------------------------------------------ |
-| `v`    | int    | sim         | Versão do protocolo. Hoje sempre `1`.            |
-| `type` | string | sim         | Tipo da mensagem (tabelas abaixo).               |
-| demais | —      | depende     | Campos específicos do `type`.                    |
+| Campo  | Tipo   | Obrigatório | Descrição                          |
+| ------ | ------ | ----------- | ---------------------------------- |
+| `v`    | int    | sim         | Versão do protocolo. Hoje `1`.      |
+| `type` | string | sim         | Tipo da mensagem.                  |
+| demais | —      | depende     | Campos específicos do `type`.      |
 
-Mensagens fora desse envelope (JSON inválido, envelope não-objeto, `v` ausente
-ou diferente de `1`, `type` ausente) geram um evento `error` e **não fecham a
-conexão**.
+Mensagem fora deste envelope gera um evento `error` e **não fecha a conexão**.
 
 ## 3. Mensagens do cliente → servidor
 
-| `type`      | Campos                                                            | Endpoint    |
-| ----------- | ----------------------------------------------------------------- | ----------- |
-| `user_text` | `text` (string, obrigatório), `session_id` (string, opcional), `client_id` (string, opcional) | `/ws/chat`  |
-| `audio`     | `audio` (array de amostras float `-1..1`)                          | `/ws/voice` |
-| `ping`      | —                                                                  | ambos       |
+| `type`        | Campos                                                                   | Endpoint    |
+| ------------- | ------------------------------------------------------------------------ | ----------- |
+| `user_text`   | `text`, `session_id` (opcional), `client_id` (opcional)                    | `/ws/chat`  |
+| `audio`       | `audio` (array de amostras float `-1..1`)                                  | `/ws/voice` |
+| `audio_start` | `sample_rate`, `format` (`wav` ou `pcm16`), `session_id` (opcional)          | `/ws/chat`  |
+| `audio_chunk` | `seq` (inteiro), `data` (base64 do PCM 16 bits mono)                        | `/ws/chat`  |
+| `audio_end`   | `session_id` (opcional)                                                    | `/ws/chat`  |
+| `ping`        | —                                                                        | ambos       |
 
-- `session_id` é usado **apenas na primeira** mensagem da conexão. Se ausente,
+- `session_id` é usado **apenas na primeira** mensagem do turno. Se ausente,
   o servidor cria uma sessão nova. Se presente e inexistente, responde
   `error`/`session_not_found` e a conexão continua aberta (C-008).
-- `client_id` é gerado pelo cliente (UUID). O servidor o devolve no `transcript`
-  correspondente, permitindo que a UI deduplique a mensagem otimista (C-007).
+- `client_id` é gerado pelo cliente. O servidor o devolve no `transcript`
+  correspondente (C-007).
 - `text` vazio gera `error`/`invalid_message`.
+
+### 3.1 Canal de áudio do microfone (D-001/D-004)
+
+O cliente envia uma fala em três partes:
+
+1. `audio_start` informa `sample_rate` e `format`.
+2. Cada `audio_chunk` leva `seq` **em ordem** (o primeiro define a ordem e o
+   próximo vale `seq + 1`) e `data` em base64.
+3. `audio_end` fecha a fala e pede a transcrição.
+
+Limites:
+
+- `MAX_UTTERANCE_BYTES` = **2 MiB** por fala.
+- `MAX_UTTERANCE_SECONDS` = **60 s** por fala.
+- Taxa de amostragem aceita: 8.000 a 96.000 Hz.
+- Formato aceito: `wav` ou `pcm16`.
+
+O servidor grava o áudio em diretório temporário e apaga no fim do pedido.
+Nenhum arquivo de áudio vai para `data/`.
 
 ## 4. Mensagens do servidor → cliente
 
-| `type`       | Campos                                                                                   | Endpoint    |
-| ------------ | ---------------------------------------------------------------------------------------- | ----------- |
-| `hello`      | `protocol` (int)                                                                          | ambos       |
-| `state`      | `value`: `idle` \| `listening` \| `thinking` \| `speaking`; `session_id` no `thinking`     | `/ws/chat`  |
-| `transcript` | `text`, `client_id` (eco, pode ser `null`)                                                | `/ws/chat`  |
-| `caption`    | `text` (acumulado), `final` (bool)                                                        | `/ws/chat`  |
-| `audio`      | `rms` (0..1), `bands` (array 0..1), `pitch` (Hz, opcional); em `/ws/voice` também `speaking`, `thinking` | ambos |
-| `error`      | `code`, `message`                                                                         | ambos       |
-| `pong`       | —                                                                                         | ambos       |
+| `type`       | Campos                                                                                       | Endpoint    |
+| ------------ | -------------------------------------------------------------------------------------------- | ----------- |
+| `hello`      | `protocol` (int)                                                                              | ambos       |
+| `state`      | `value`: `idle` \| `listening` \| `thinking` \| `speaking`; `session_id` no `thinking`          | `/ws/chat`  |
+| `transcript` | `text`, `client_id` (eco)                                                                      | `/ws/chat`  |
+| `caption`    | `text` (acumulado), `final` (bool)                                                              | `/ws/chat`  |
+| `audio`       | `rms` (0..1), `bands` (array 0..1), `pitch` (Hz, opcional); em `/ws/voice` também `speaking`, `thinking` | ambos |
+| `error`       | `code`, `message`                                                                              | ambos       |
+| `pong`        | —                                                                                              | ambos       |
 
 ### 4.1 Streaming de resposta (C-006)
 
 O turno segue esta ordem exata em `/ws/chat`:
 
 ```
-state   { value: "thinking" }
+state      { value: "thinking" }
 transcript { text, client_id }
-caption { text: "<delta 1>",              final: false }
-caption { text: "<delta 1><delta 2>",     final: false }
+caption    { text: "<delta 1>",          final: false }
+caption    { text: "<delta 1><delta 2>", final: false }
 ...
-caption { text: "<resposta completa>",    final: true  }
-state   { value: "speaking" }
-audio   { rms, bands, pitch }  (0..N quadros enquanto "fala")
-state   { value: "idle" }
-audio   { rms: 0, bands: [] }
+caption    { text: "<resposta completa>", final: true }
+state      { value: "speaking" }
+audio      { rms, bands }     (quadros reais do WAV sintetizado)
+state      { value: "idle" }
+audio      { rms: 0, bands: [] }
 ```
 
-`caption` com `final: false` é atualização incremental (o cliente substitui o
-texto exibido). `caption` com `final: true` fecha o turno e é o único que vira
-mensagem no histórico do cliente. Provedores sem suporte a SSE entregam a
-resposta inteira em um único delta (mesmo envelope).
+`caption` com `final: false` é atualização incremental. `caption` com
+`final: true` fecha o turno.
 
-### 4.2 Códigos de erro
+### 4.2 Fala do turno no navegador (D-003)
+
+O servidor **não** toca áudio. O cliente pede o WAV em
+`POST /api/voice/speak`. O envelope `audio` da fala vem do WAV real.
+
+Sem áudio, o envelope tem `rms: 0` e `bands: []`. A esfera fica em repouso.
+
+### 4.3 Códigos de erro
 
 | `code`                 | Quando                                                      | Fecha a conexão? |
 | ---------------------- | ----------------------------------------------------------- | ---------------- |
 | `invalid_json`         | Texto recebido não é JSON                                   | não              |
-| `invalid_envelope`     | JSON não-objeto, ou `type` ausente/inválido                 | não              |
+| `invalid_envelope`     | JSON não-objeto, ou `type` ausente/inválido                  | não              |
 | `unsupported_version`  | `v` diferente de `1`                                        | não              |
-| `unknown_type`         | `type` válido no protocolo, mas não no endpoint             | não              |
-| `invalid_message`      | `user_text` com `text` vazio                                | não              |
-| `session_not_found`    | `session_id` enviado não existe                             | não              |
-| `session_limit`        | Limite de sessões atingido ao criar uma sessão nova          | não              |
-| `message_too_large`     | Mensagem maior que 64 KiB (mesmo limite do corpo HTTP)       | não              |
-| `provider_unavailable` | Todos os provedores de IA falharam durante o turno          | não              |
+| `unknown_type`         | `type` válido no protocolo, mas não no endpoint              | não              |
+| `invalid_message`      | `user_text` com `text` vazio                                 | não              |
+| `session_not_found`    | `session_id` enviado não existe                              | não              |
+| `session_limit`        | Limite de sessões atingido ao criar uma sessão nova           | não              |
+| `message_too_large`     | Mensagem maior que 64 KiB                                     | não              |
+| `invalid_state`        | `audio_chunk` ou `audio_end` sem `audio_start`                 | não              |
+| `invalid_sequence`     | `seq` fora de ordem                                          | não              |
+| `invalid_audio`        | Base64 inválido, taxa ou formato inválido                      | não              |
+| `audio_too_large`      | Fala acima de 2 MiB ou de 60 s                                 | não              |
+| `stt_loading`          | O modelo de fala ainda carrega                                 | não              |
+| `stt_unavailable`      | O pacote de fala não está instalado                           | não              |
+| `stt_timeout`          | A transcrição passou do prazo                                 | não              |
+| `stt_error`            | Falha interna na transcrição                                  | não              |
+| `provider_unavailable` | Todos os provedores de IA falharam durante o turno              | não              |
 
 Somente falha de `Origin` (close 1008) e desconexão do cliente encerram o
 socket.
 
-## 5. Exemplo mínimo
+## 5. Rotas HTTP de voz e visão
+
+| Rota                     | Corpo                                          | Resposta                                  |
+| ------------------------ | ---------------------------------------------- | ----------------------------------------- |
+| `POST /api/voice/speak`  | `{"text": "..."}` (até 2.000 caracteres)        | `audio/wav` com `Cache-Control: no-store`  |
+| `POST /api/vision/capture` | `{"monitor": 1, "confirm": true}`              | `{"image", "width", "height", "format"}`   |
+| `POST /api/chat`          | `session_id`, `message`, `image` (base64), `image_mime` | resposta do turno                   |
+
+- `/api/voice/speak` devolve `503`/`tts_unavailable` sem o Piper.
+- `/api/vision/capture` exige `confirm: true`. Sem confirmação, `400`.
+- Captura desligada nas configurações devolve `403`/`capture_disabled`.
+- Duas capturas em menos de 2 s devolvem `429`.
+- A captura passa do limite de 5 MiB? O servidor reduz a imagem.
+- `/api/chat` com imagem aceita `image/png`, `image/jpeg` e `image/webp`.
+- Tipo de imagem inválido devolve `422`. Imagem acima de 5 MiB devolve `413`.
+- Sem provedor com visão, `/api/chat` devolve `503`/`vision_unsupported`.
+- O histórico guarda a mensagem com a marca `[imagem]`. O binário não fica.
+
+## 6. Exemplo mínimo
 
 ```jsonc
 // cliente -> servidor
@@ -110,14 +161,13 @@ socket.
 { "v": 1, "type": "caption", "text": "Olá", "final": false }
 { "v": 1, "type": "caption", "text": "Olá! Como posso ajudar?", "final": true }
 { "v": 1, "type": "state", "value": "speaking" }
+{ "v": 1, "type": "audio", "rms": 0.4, "bands": [0.1, 0.2, 0.3, 0.2, 0.1, 0.05, 0.0, 0.0] }
 { "v": 1, "type": "state", "value": "idle" }
+{ "v": 1, "type": "audio", "rms": 0, "bands": [] }
 ```
 
-## 6. Compatibilidade
+## 7. Compatibilidade
 
-A versão é explícita no envelope para permitir evolução sem quebrar clientes.
 O servidor aceita hoje apenas `v: 1` (`SUPPORTED_VERSIONS` em
-`ws_protocol.py`). Outro valor gera `error`/`unsupported_version`, e a mensagem
-do erro lista as versões aceitas (`v=1`). Ao introduzir a v2, basta acrescentá-la
-à lista: clientes antigos continuam aceitos e a mensagem de erro passa a
-anunciar as duas, sem fechar a conexão e sem quebrar cliente existente.
+`ws_protocol.py`). Outro valor gera `error`/`unsupported_version`. A mensagem
+lista as versões aceitas (`v=1`). Para uma v2, acrescente o valor à lista.

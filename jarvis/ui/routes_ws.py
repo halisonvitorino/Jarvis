@@ -1,18 +1,22 @@
-"""Endpoints WebSocket da API local — protocolo versionado v1 (C-005).
+"""Endpoints WebSocket da API local — protocolo versionado v1.
 
 A especificação está em ``docs/protocolo-ws.md``. Toda mensagem usa o envelope
 ``{"v": 1, "type": "...", ...}``; mensagem malformada vira evento ``error`` e a
-conexão continua aberta (C-005/C-008).
+conexão continua aberta.
+
+O canal de áudio (D-001) recebe ``audio_start``, ``audio_chunk`` e ``audio_end``.
+O servidor transcreve a fala no backend (D-002) e executa o turno.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import functools
 import math
-import random
-import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -20,20 +24,30 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.brain.session_manager import SessionLimitError
 from jarvis.ui.middlewares import is_allowed_ws_origin
-from jarvis.ui.voice_analysis import compute_bands, compute_volume
+from jarvis.ui.voice_analysis import compute_bands, compute_volume, envelope_from_wav
 from jarvis.ui.ws_protocol import (
     PROTOCOL_VERSION,
     ProtocolError,
     dumps,
     parse_client_message,
 )
+from jarvis.voice.stt import SpeechToText, STTError, STTUnavailableError
+from jarvis.voice.utterance import UtteranceBuffer, UtteranceError
+
+#: Quadros por segundo do envelope ``audio`` enviado ao orb.
+AUDIO_FRAME_SECONDS = 0.03
+#: Bandas enviadas em cada quadro ``audio``.
+AUDIO_BANDS = 8
 
 
 def build_ws_router(
     conversation_manager: ConversationManager,
     executor: ThreadPoolExecutor,
+    stt: SpeechToText | None = None,
+    get_tts: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
+    tts_provider = get_tts or (lambda: None)
 
     @router.websocket("/ws/voice")
     async def websocket_voice(websocket: WebSocket):
@@ -81,7 +95,7 @@ def build_ws_router(
                     voice_state["speaking"] = voice_state["rms"] > 0.3
 
                 await websocket.send_text(dumps("audio", **voice_state))
-                await asyncio.sleep(0.03)  # ~30fps
+                await asyncio.sleep(AUDIO_FRAME_SECONDS)
 
         except WebSocketDisconnect:
             pass
@@ -92,7 +106,7 @@ def build_ws_router(
 
     @router.websocket("/ws/chat")
     async def websocket_chat(websocket: WebSocket):
-        """Chat por WebSocket com streaming real de resposta (C-006)."""
+        """Chat por WebSocket com streaming real de resposta e canal de áudio."""
         if not is_allowed_ws_origin(websocket.headers.get("origin")):
             await websocket.close(code=1008)
             return
@@ -101,6 +115,7 @@ def build_ws_router(
         await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
 
         session_id: str | None = None
+        utterance = UtteranceBuffer()
 
         try:
             while True:
@@ -111,15 +126,106 @@ def build_ws_router(
                     await websocket.send_text(dumps("error", **exc.as_payload()))
                     continue
 
-                if message["type"] == "ping":
+                message_type = message["type"]
+
+                if message_type == "ping":
                     await websocket.send_text(dumps("pong"))
                     continue
-                if message["type"] != "user_text":
+
+                if message_type == "audio_start":
+                    try:
+                        utterance.start(
+                            sample_rate=message.get("sample_rate"),
+                            audio_format=message.get("format"),
+                        )
+                    except UtteranceError as exc:
+                        await websocket.send_text(
+                            dumps("error", code=exc.code, message=str(exc))
+                        )
+                        continue
+                    await websocket.send_text(dumps("state", value="listening"))
+                    continue
+
+                if message_type == "audio_chunk":
+                    try:
+                        chunk = _decode_audio(message.get("data"))
+                        utterance.add(message.get("seq"), chunk)
+                    except UtteranceError as exc:
+                        await websocket.send_text(
+                            dumps("error", code=exc.code, message=str(exc))
+                        )
+                        continue
+                    await websocket.send_text(
+                        dumps("audio", **_chunk_envelope(chunk))
+                    )
+                    continue
+
+                if message_type == "audio_end":
+                    if not utterance.started:
+                        await websocket.send_text(
+                            dumps(
+                                "error",
+                                code="invalid_state",
+                                message="audio_end chegou sem audio_start.",
+                            )
+                        )
+                        continue
+                    wav_bytes = utterance.finish()
+                    if session_id is None:
+                        try:
+                            session_id = _resolve_session(
+                                conversation_manager, message.get("session_id")
+                            )
+                        except KeyError:
+                            await websocket.send_text(
+                                dumps(
+                                    "error",
+                                    code="session_not_found",
+                                    message=(
+                                        f"Sessão '{message.get('session_id')}' "
+                                        "não encontrada."
+                                    ),
+                                )
+                            )
+                            continue
+                        except SessionLimitError as exc:
+                            await websocket.send_text(
+                                dumps("error", code="session_limit", message=str(exc))
+                            )
+                            continue
+                    text = await _transcribe(
+                        websocket, stt, executor, wav_bytes, utterance_rate(message)
+                    )
+                    if text is None:
+                        await websocket.send_text(dumps("state", value="idle"))
+                        continue
+                    await websocket.send_text(
+                        dumps(
+                            "transcript",
+                            text=text,
+                            client_id=message.get("client_id"),
+                        )
+                    )
+                    if not text:
+                        await websocket.send_text(dumps("state", value="idle"))
+                        await websocket.send_text(dumps("audio", rms=0, bands=[]))
+                        continue
+                    await _run_turn(
+                        websocket,
+                        conversation_manager,
+                        executor,
+                        tts_provider(),
+                        session_id,
+                        text,
+                    )
+                    continue
+
+                if message_type != "user_text":
                     await websocket.send_text(
                         dumps(
                             "error",
                             code="unknown_type",
-                            message=f"Tipo não suportado em /ws/chat: {message['type']}",
+                            message=f"Tipo não suportado em /ws/chat: {message_type}",
                         )
                     )
                     continue
@@ -148,8 +254,8 @@ def build_ws_router(
                                 "error",
                                 code="session_not_found",
                                 message=(
-                                    f"Sessão '{message.get('session_id')}' não "
-                                    "encontrada."
+                                    f"Sessão '{message.get('session_id')}' "
+                                    "não encontrada."
                                 ),
                             )
                         )
@@ -163,37 +269,21 @@ def build_ws_router(
                         continue
 
                 client_id = message.get("client_id")
-                await websocket.send_text(dumps("state", value="thinking", session_id=session_id))
+                await websocket.send_text(
+                    dumps("state", value="thinking", session_id=session_id)
+                )
                 await websocket.send_text(
                     dumps("transcript", text=text, client_id=client_id)
                 )
-
-                try:
-                    result = await _relay_stream(
-                        websocket, conversation_manager, executor, session_id, text
-                    )
-                except Exception as exc:  # noqa: BLE001 - reportado ao cliente
-                    await websocket.send_text(
-                        dumps(
-                            "error",
-                            code="provider_unavailable",
-                            message=f"Erro: {exc}",
-                        )
-                    )
-                    await websocket.send_text(dumps("state", value="idle"))
-                    continue
-
-                response_text = result.get("response", "") if result else ""
-                # Ordem do protocolo: fecha o caption e só então muda de estado.
-                await websocket.send_text(
-                    dumps("caption", text=response_text, final=True)
+                await _run_turn(
+                    websocket,
+                    conversation_manager,
+                    executor,
+                    tts_provider(),
+                    session_id,
+                    text,
+                    thinking_sent=True,
                 )
-                await websocket.send_text(dumps("state", value="speaking"))
-
-                await _stream_simulated_audio(websocket, response_text)
-
-                await websocket.send_text(dumps("state", value="idle"))
-                await websocket.send_text(dumps("audio", rms=0, bands=[]))
 
         except WebSocketDisconnect:
             pass
@@ -218,6 +308,192 @@ def _resolve_session(
         conversation_manager.get_session(session_id)
         return session_id
     return conversation_manager.create_session("Nova conversa").id
+
+
+def _decode_audio(data: Any) -> bytes:
+    """Decodifica o campo ``data`` de ``audio_chunk`` (base64).
+
+    Raises:
+        UtteranceError: ``invalid_audio`` quando o base64 ou o tipo é inválido.
+    """
+    if not isinstance(data, str) or not data:
+        raise UtteranceError("invalid_audio", "O campo data deve ser base64.")
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise UtteranceError("invalid_audio", "O campo data não é base64.") from exc
+
+
+def _chunk_envelope(chunk: bytes) -> dict[str, Any]:
+    """RMS e bandas reais do bloco recebido (D-008).
+
+    Os valores vêm do microfone. Sem amostras, o quadro fica em repouso.
+    """
+    if len(chunk) < 2:
+        return {"rms": 0.0, "bands": []}
+    samples = (
+        np.frombuffer(chunk[: len(chunk) - (len(chunk) % 2)], dtype="<i2").astype(
+            np.float32
+        )
+        / 32768.0
+    )
+    return {
+        "rms": compute_volume(samples),
+        "bands": compute_bands(samples, n_bands=AUDIO_BANDS, fft_size=64),
+    }
+
+
+def utterance_rate(message: dict[str, Any]) -> int:
+    """Taxa de amostragem informada em ``audio_end``."""
+    rate = message.get("sample_rate")
+    return rate if isinstance(rate, int) else 16000
+
+
+async def _transcribe(
+    websocket: WebSocket,
+    stt: SpeechToText | None,
+    executor: ThreadPoolExecutor,
+    wav_bytes: bytes,
+    sample_rate: int,
+) -> str | None:
+    """Transcreve a fala no backend, fora do event loop (D-002).
+
+    Returns:
+        Texto transcrito ou ``None`` quando houve erro. O erro já foi enviado.
+    """
+    if stt is None:
+        await websocket.send_text(
+            dumps(
+                "error",
+                code="stt_unavailable",
+                message="A transcrição no servidor não está disponível. "
+                "Use o campo de texto.",
+            )
+        )
+        return None
+    if getattr(stt, "is_loading", False):
+        await websocket.send_text(
+            dumps(
+                "error",
+                code="stt_loading",
+                message="O modelo de fala está carregando. Tente de novo.",
+            )
+        )
+        return None
+
+    loop = asyncio.get_running_loop()
+    timeout = float(getattr(stt, "timeout_seconds", 30.0))
+    try:
+        text = await asyncio.wait_for(
+            loop.run_in_executor(
+                executor,
+                functools.partial(stt.transcribe_from_bytes, wav_bytes, sample_rate),
+            ),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        await websocket.send_text(
+            dumps(
+                "error",
+                code="stt_timeout",
+                message="A transcrição passou do prazo. Tente de novo.",
+            )
+        )
+        return None
+    except STTUnavailableError:
+        await websocket.send_text(
+            dumps(
+                "error",
+                code="stt_unavailable",
+                message="O pacote de fala não está instalado no servidor.",
+            )
+        )
+        return None
+    except STTError as exc:
+        await websocket.send_text(
+            dumps("error", code="stt_error", message=f"Falha na transcrição: {exc}")
+        )
+        return None
+    return text
+
+
+async def _run_turn(
+    websocket: WebSocket,
+    conversation_manager: ConversationManager,
+    executor: ThreadPoolExecutor,
+    tts: Any,
+    session_id: str | None,
+    text: str,
+    *,
+    thinking_sent: bool = False,
+) -> None:
+    """Executa o turno e envia a sequência de estados."""
+    if session_id is None:
+        await websocket.send_text(dumps("state", value="idle"))
+        return
+
+    if not thinking_sent:
+        await websocket.send_text(
+            dumps("state", value="thinking", session_id=session_id)
+        )
+
+    try:
+        result = await _relay_stream(
+            websocket, conversation_manager, executor, session_id, text
+        )
+    except Exception as exc:  # noqa: BLE001 - reportado ao cliente
+        await websocket.send_text(
+            dumps(
+                "error",
+                code="provider_unavailable",
+                message=f"Erro: {exc}",
+            )
+        )
+        await websocket.send_text(dumps("state", value="idle"))
+        return
+
+    response_text = result.get("response", "") if result else ""
+    # Ordem do protocolo: fecha o caption e só então muda de estado.
+    await websocket.send_text(dumps("caption", text=response_text, final=True))
+    await websocket.send_text(dumps("state", value="speaking"))
+
+    await _emit_speech_audio(websocket, executor, tts, response_text)
+
+    await websocket.send_text(dumps("state", value="idle"))
+    await websocket.send_text(dumps("audio", rms=0, bands=[]))
+
+
+async def _emit_speech_audio(
+    websocket: WebSocket,
+    executor: ThreadPoolExecutor,
+    tts: Any,
+    response_text: str,
+) -> None:
+    """Envia o envelope ``audio`` com os valores reais do WAV (D-008).
+
+    Sem TTS ou sem áudio, nenhum valor é inventado: a esfera fica em repouso.
+    """
+    if tts is None or not response_text.strip():
+        return
+
+    synthesize = getattr(tts, "synthesize_bytes", None)
+    if synthesize is None:
+        return
+
+    loop = asyncio.get_running_loop()
+    try:
+        wav_bytes = await loop.run_in_executor(executor, synthesize, response_text)
+    except Exception as exc:  # noqa: BLE001 - voz é opcional
+        print(f"Erro TTS no WebSocket: {exc}")
+        return
+
+    for frame in envelope_from_wav(wav_bytes, n_bands=AUDIO_BANDS):
+        rms = float(frame["rms"])  # type: ignore[arg-type]
+        bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
+        if not math.isfinite(rms) or rms <= 0:
+            continue
+        await websocket.send_text(dumps("audio", rms=rms, bands=bands))
+        await asyncio.sleep(AUDIO_FRAME_SECONDS)
 
 
 async def _relay_stream(
@@ -277,30 +553,3 @@ async def _close_quietly(websocket: WebSocket) -> None:
         await websocket.close()
     except Exception:  # noqa: BLE001 - já fechado
         pass
-
-
-async def _stream_simulated_audio(websocket: WebSocket, response_text: str) -> None:
-    """Simula o áudio do orb enquanto a resposta é 'falada'.
-
-    O TTS real não entrega áudio por este WebSocket (fase futura); aqui só
-    geramos um envelope com o mesmo formato esperado pelo frontend.
-    """
-    duration = max(1.0, len(response_text.split()) * 0.15)  # ~150ms por palavra
-    deadline = time.monotonic() + duration
-
-    while (elapsed := deadline - time.monotonic()) > 0:
-        t = duration - elapsed
-        env = max(0.0, math.sin(t * 9) * 0.5 + math.sin(t * 23) * 0.3 + 0.35)
-        rms = min(1.0, env * (0.6 + random.random() * 0.4))
-        bands = [
-            min(
-                1.0,
-                rms
-                * math.exp(-((i - 3.5) ** 2) / 4)
-                * (0.75 + random.random() * 0.35),
-            )
-            for i in range(8)
-        ]
-
-        await websocket.send_text(dumps("audio", rms=rms, bands=bands, pitch=170))
-        await asyncio.sleep(0.033)  # ~30fps

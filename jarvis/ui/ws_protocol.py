@@ -19,6 +19,23 @@ SERVER_MESSAGE_TYPES = frozenset(
     {"hello", "state", "transcript", "caption", "audio", "error", "pong"}
 )
 
+#: Tipos que o cliente pode enviar. Cada endpoint aceita um subconjunto.
+CLIENT_MESSAGE_TYPES = frozenset(
+    {
+        "user_text",
+        "audio",
+        "audio_start",
+        "audio_chunk",
+        "audio_end",
+        "ping",
+    }
+)
+
+#: Maior fala aceita no canal de áudio (D-001).
+MAX_UTTERANCE_BYTES = 2 * 1024 * 1024
+#: Maior duração de uma fala, em segundos (D-001).
+MAX_UTTERANCE_SECONDS = 60
+
 
 class ProtocolError(ValueError):
     """Mensagem recebida fora do envelope v1. Não fecha a conexão."""
