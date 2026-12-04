@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     ollama_base_url: str = Field(default="http://127.0.0.1:11434")
     ollama_model: str = Field(default="llama3.2")
 
+    # Voz (STT) e visão: usados pelas rotas de áudio e captura.
+    stt_model_size: str = Field(default="base")
+    stt_language: str = Field(default="pt")
+    stt_timeout_seconds: float = Field(default=30.0, gt=0)
+    tts_max_characters: int = Field(default=2000, gt=0)
+    capture_enabled: bool = Field(default=True)
+
     @model_validator(mode="after")
     def _validate_provider_credentials(self) -> "Settings":
         """Normaliza ``default_provider`` e exige a chave do provedor escolhido.
