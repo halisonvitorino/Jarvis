@@ -1,6 +1,7 @@
 """Cliente para integração com Google Gemini API."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from typing import Any
@@ -120,6 +121,81 @@ class GeminiClient(AIClient):
         if not isinstance(text, str) or not text.strip():
             raise GeminiError("O Gemini retornou uma resposta vazia.")
 
+        return text.strip()
+
+    def generate_with_image(
+        self,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ) -> str:
+        """Gera uma resposta com texto e imagem (D-007).
+
+        A imagem vai na parte ``inline_data`` da API do Gemini.
+
+        Raises:
+            GeminiError: Se a solicitação falhar.
+        """
+        if not self.api_key:
+            raise GeminiError(
+                "Chave API do Gemini não configurada. "
+                "Configure JARVIS_GEMINI_API_KEY no .env"
+            )
+
+        contents = self._build_contents(prompt, system_prompt)
+        contents[-1]["parts"].append(
+            {
+                "inline_data": {
+                    "mime_type": mime_type,
+                    "data": base64.b64encode(image_bytes).decode("ascii"),
+                }
+            }
+        )
+        return self._request_text({"contents": contents})
+
+    def _request_text(self, payload: dict[str, Any]) -> str:
+        """Envia um payload para ``generateContent`` e devolve o texto."""
+        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(response_bytes) > MAX_RESPONSE_BYTES:
+                    raise GeminiError(
+                        "A resposta do Gemini excede o limite permitido."
+                    )
+                body = json.loads(response_bytes.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            self._raise_http_error(e)
+        except urllib.error.URLError as e:
+            raise GeminiError(f"Erro de conexão ao Gemini: {e}") from e
+
+        if not isinstance(body, dict):
+            raise GeminiError("O Gemini retornou uma resposta inválida.")
+
+        try:
+            text = (
+                body.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+        except (AttributeError, IndexError, KeyError):
+            text = body.get("text", "")
+
+        if not isinstance(text, str) or not text.strip():
+            raise GeminiError("O Gemini retornou uma resposta vazia.")
         return text.strip()
 
     @staticmethod

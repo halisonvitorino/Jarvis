@@ -15,6 +15,14 @@ class NonRetryableError(AIClientError):
     """Erros que não devem disparar retry (ex: quota excedida, auth inválido)."""
 
 
+class UnsupportedModalityError(AIClientError):
+    """O provedor não aceita a modalidade pedida (ex: imagem) (D-007)."""
+
+
+class VisionUnsupportedError(AIClientError):
+    """Nenhum provedor disponível aceita imagem (D-007)."""
+
+
 def iter_sse_payloads(lines: Iterable[bytes | str]) -> Iterator[dict[str, Any]]:
     """Converte as linhas de um stream SSE em objetos JSON já decodificados.
 
@@ -83,6 +91,42 @@ class AIClient(ABC):
             AIClientError: Se a solicitação falhar.
         """
         ...
+
+    def generate_with_image(
+        self,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = 2048,
+    ) -> str:
+        """Gera uma resposta a partir de texto e uma imagem (D-007).
+
+        A implementação padrão recusa a imagem. O cérebro usa a exceção para
+        tentar o próximo provedor.
+
+        Args:
+            prompt: Mensagem do usuário.
+            image_bytes: Conteúdo da imagem.
+            mime_type: Tipo da imagem (por exemplo ``image/png``).
+            system_prompt: Instrução do sistema.
+            model: Nome do modelo (opcional).
+            temperature: Criatividade da resposta (0.0 a 2.0).
+            top_p: Amostragem de núcleo (0.0 a 1.0).
+            max_tokens: Número máximo de tokens gerados.
+
+        Returns:
+            Texto da resposta gerada.
+
+        Raises:
+            UnsupportedModalityError: O provedor não aceita imagem.
+        """
+        raise UnsupportedModalityError(
+            f"O provedor não aceita imagem ({mime_type})."
+        )
 
     def generate_stream(
         self,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import urllib.error as error
@@ -96,6 +97,60 @@ class OllamaClient(AIClient):
             error.URLError,
             OSError,
         ) as exc:
+            raise OllamaError("A solicitação ao Ollama falhou.") from exc
+
+        if not isinstance(body, dict):
+            raise OllamaError("O Ollama retornou uma resposta inválida.")
+
+        text = body.get("response", "")
+        if not isinstance(text, str) or not text.strip():
+            raise OllamaError("O Ollama retornou uma resposta vazia.")
+        return text.strip()
+
+    def generate_with_image(
+        self,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ) -> str:
+        """Gera uma resposta com texto e imagem (D-007).
+
+        A imagem vai no campo ``images`` da API ``/api/generate``, em base64.
+
+        Raises:
+            OllamaError: Se a solicitação falhar.
+        """
+        payload: dict[str, Any] = {
+            "model": model or self.model,
+            "prompt": prompt,
+            "system": system_prompt or "",
+            "stream": False,
+            "images": [base64.b64encode(image_bytes).decode("ascii")],
+            "options": {
+                "temperature": temperature,
+                "top_p": top_p,
+                "num_predict": max_tokens,
+            },
+        }
+
+        try:
+            req = request.Request(
+                f"{self.base_url}/api/generate",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with request.urlopen(req, timeout=60) as response:
+                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(response_bytes) > MAX_RESPONSE_BYTES:
+                    raise OllamaError("A resposta do Ollama excede o limite permitido.")
+                body = json.loads(response_bytes.decode("utf-8"))
+        except (error.URLError, OSError) as exc:
             raise OllamaError("A solicitação ao Ollama falhou.") from exc
 
         if not isinstance(body, dict):

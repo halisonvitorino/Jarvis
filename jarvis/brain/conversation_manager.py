@@ -6,6 +6,7 @@ O ``ConversationManager`` conhece apenas a abstração ``AIClient`` e o registro
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -18,7 +19,11 @@ from jarvis.brain.session_manager import ChatMessage, ChatSession, SessionManage
 from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
 from jarvis.core.retry import retry_with_backoff
-from jarvis.integrations.ai_client import NonRetryableError
+from jarvis.integrations.ai_client import (
+    NonRetryableError,
+    UnsupportedModalityError,
+    VisionUnsupportedError,
+)
 from jarvis.integrations.provider_registry import (
     ProviderRegistry,
     ProviderSpec,
@@ -30,6 +35,82 @@ from jarvis.memory.memory_manager import PROFILE_KEY
 logger = get_logger(__name__)
 MAX_CONTEXT_MESSAGES = 20
 MAX_COMPLETED_REQUESTS = 1000
+
+# Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
+# gravava a frase inteira: "meu nome é João e sou dev" virava
+# "João E Sou Desenvolvedor" no perfil.
+PROFILE_STOPWORDS = frozenset({"mas", "porque", "quando", "que", "tambem", "também"})
+# Verbos que iniciam uma frase nova depois de "e": "gosto de café e moro em X".
+PROFILE_VERBS = frozenset(
+    {"sou", "moro", "trabalho", "gosto", "prefiro", "estou", "tenho", "quero"}
+)
+# Em um nome, "e" e "eu" sempre encerram a captura: "João e sou dev".
+PROFILE_NAME_STOPWORDS = PROFILE_STOPWORDS | {"e", "eu"} | PROFILE_VERBS
+MAX_NAME_WORDS = 3
+MAX_PREFERENCE_WORDS = 6
+_NEGATED_PREFERENCE = re.compile(r"\bn[ãa]o (?:gosto|prefiro)\b", re.IGNORECASE)
+_NAME_DECLARATION = re.compile(
+    r"\b(?:meu nome é|meu nome e|me chamo|sou o|sou a)\s+([^\n.!?,;:]+)",
+    re.IGNORECASE,
+)
+_PREFERENCE_DECLARATION = re.compile(
+    r"\b(?:gosto muito de|gosto de|prefiro)\s+([^\n.!?,;:]+)",
+    re.IGNORECASE,
+)
+
+
+def _take_words(
+    text: str,
+    limit: int,
+    stopwords: frozenset[str],
+    *,
+    stop_e_before_verb: bool,
+) -> str:
+    """Devolve até ``limit`` palavras e para na primeira palavra de corte."""
+    words = re.findall(r"[A-Za-zÀ-ÿ]+", text)
+    kept: list[str] = []
+    for index, word in enumerate(words):
+        lowered = word.lower()
+        if lowered in stopwords:
+            break
+        if stop_e_before_verb and lowered == "e":
+            next_word = words[index + 1].lower() if index + 1 < len(words) else ""
+            if not next_word or next_word in PROFILE_VERBS:
+                break
+        kept.append(word)
+        if len(kept) == limit:
+            break
+    return " ".join(kept)
+
+
+def _extract_name(message: str) -> str | None:
+    """Devolve o nome declarado na mensagem, ou ``None``."""
+    match = _NAME_DECLARATION.search(message)
+    if match is None:
+        return None
+    nome = _take_words(
+        match.group(1),
+        MAX_NAME_WORDS,
+        PROFILE_NAME_STOPWORDS,
+        stop_e_before_verb=False,
+    ).title()
+    return nome if len(nome) > 1 else None
+
+
+def _extract_preference(message: str) -> str | None:
+    """Devolve a preferência declarada na mensagem, ou ``None``."""
+    if _NEGATED_PREFERENCE.search(message):
+        return None
+    match = _PREFERENCE_DECLARATION.search(message)
+    if match is None:
+        return None
+    preferencia = _take_words(
+        match.group(1),
+        MAX_PREFERENCE_WORDS,
+        PROFILE_STOPWORDS,
+        stop_e_before_verb=True,
+    )
+    return preferencia if len(preferencia) > 2 else None
 
 
 class IdempotencyConflictError(RuntimeError):
@@ -332,6 +413,102 @@ class ConversationManager:
                 request_key,
             )
 
+    def chat_with_image(
+        self,
+        session_id: str,
+        message: str,
+        image_bytes: bytes,
+        mime_type: str,
+        request_id: str | None = None,
+    ) -> dict[str, str]:
+        """Executa um turno com texto e imagem (D-007).
+
+        Tenta os provedores na ordem. Provedor sem visão levanta
+        ``UnsupportedModalityError`` e o cérebro segue para o próximo.
+
+        O histórico guarda a mensagem com a marca ``[imagem]``. O binário não
+        vai para o banco.
+
+        Args:
+            session_id: Identificador da sessão.
+            message: Texto da pergunta.
+            image_bytes: Conteúdo da imagem.
+            mime_type: Tipo da imagem.
+            request_id: Identificador de envio para idempotência.
+
+        Returns:
+            Mesmo dicionário de ``chat()``.
+
+        Raises:
+            VisionUnsupportedError: Nenhum provedor aceita imagem.
+            RuntimeError: Todos os provedores falharam por outro motivo.
+        """
+        session_key = str(session_id)
+        self.get_session(session_key)
+        session_lock = self._get_session_lock(session_key)
+
+        with session_lock:
+            request_key = (session_key, request_id) if request_id else None
+            cached_result = self._cached_turn(request_key, message)
+            if cached_result is not None:
+                return cached_result
+
+            prompt, system_prompt = self._build_prompt(session_key, message)
+            last_error: Exception | None = None
+            only_unsupported = True
+
+            for provider in self._provider_sequence(self.settings.default_provider):
+                model = self.model_router.resolve_model(provider)
+                try:
+                    spec = self._provider(provider)
+                except Exception as exc:  # noqa: BLE001 - provedor sem chave
+                    last_error = exc
+                    continue
+
+                try:
+                    response = spec.client.generate_with_image(
+                        prompt=prompt,
+                        image_bytes=image_bytes,
+                        mime_type=mime_type,
+                        system_prompt=system_prompt,
+                        model=model,
+                        temperature=0.7,
+                        top_p=0.95,
+                        max_tokens=2048,
+                    )
+                except UnsupportedModalityError as exc:
+                    last_error = exc
+                    logger.debug("Provedor %s não aceita imagem", provider)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - fallback por provedor
+                    only_unsupported = False
+                    last_error = exc
+                    logger.warning("Provedor %s falhou com imagem: %s", provider, exc)
+                    continue
+
+                if not response or not response.strip():
+                    only_unsupported = False
+                    last_error = RuntimeError(f"Provedor {provider} não retornou texto")
+                    continue
+
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    f"{message}\n[imagem]",
+                    response,
+                    provider,
+                    request_key,
+                )
+
+            if only_unsupported:
+                raise VisionUnsupportedError(
+                    "Nenhum provedor de IA disponível aceita imagem."
+                )
+            raise RuntimeError(
+                f"Todos os provedores de IA falharam com a imagem (último erro: "
+                f"{last_error})"
+            )
+
     def chat_stream(
         self,
         session_id: str,
@@ -413,8 +590,9 @@ class ConversationManager:
     def _extract_and_save_profile(self, message: str, session_key: str) -> None:
         """Extrai informações de perfil (nome, preferências) da mensagem do usuário.
 
-        Usa padrões simples para detectar declarações de nome e preferências,
-        salvando-as no perfil de longo prazo único (``PROFILE_KEY``). O perfil
+        Usa ``_extract_name`` e ``_extract_preference``. A captura para na
+        primeira palavra de corte: "meu nome é João e sou dev" grava "João".
+        Salva o perfil de longo prazo único (``PROFILE_KEY``). O perfil
         pertence ao usuário, não à sessão: gravar por ``session_id`` fazia uma
         sessão nova perder o nome e desfazia a consolidação da reconciliação.
 
@@ -422,39 +600,15 @@ class ConversationManager:
             message: Mensagem do usuário
             session_key: Identificador da sessão (apenas para log)
         """
-        import re
-
-        message_lower = message.lower().strip()
         profile_updates: dict[str, list[str]] = {}
 
-        # Detectar declaração de nome: "meu nome é X", "me chamo X", "sou o/a X"
-        name_patterns = [
-            r"meu nome é\s+([a-zA-ZÀ-ÿ\s]+)",
-            r"me chamo\s+([a-zA-ZÀ-ÿ\s]+)",
-            r"sou o\s+([a-zA-ZÀ-ÿ\s]+)",
-            r"sou a\s+([a-zA-ZÀ-ÿ\s]+)",
-        ]
-        for pattern in name_patterns:
-            match = re.search(pattern, message_lower)
-            if match:
-                nome = match.group(1).strip().title()
-                if len(nome) > 1:
-                    profile_updates.setdefault("nome", []).append(nome)
-                break
+        nome = _extract_name(message)
+        if nome:
+            profile_updates["nome"] = [nome]
 
-        # Detectar preferências: "gosto de X", "prefiro X"
-        pref_patterns = [
-            r"gosto de\s+([a-zA-ZÀ-ÿ\s]+)",
-            r"prefiro\s+([a-zA-ZÀ-ÿ\s]+)",
-            r"gosto muito de\s+([a-zA-ZÀ-ÿ\s]+)",
-        ]
-        for pattern in pref_patterns:
-            match = re.search(pattern, message_lower)
-            if match:
-                pref = match.group(1).strip()
-                if len(pref) > 2:
-                    profile_updates.setdefault("preferencias", []).append(pref)
-                break
+        preferencia = _extract_preference(message)
+        if preferencia:
+            profile_updates["preferencias"] = [preferencia]
 
         if profile_updates:
             try:
