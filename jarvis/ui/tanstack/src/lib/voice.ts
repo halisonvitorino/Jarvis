@@ -9,6 +9,17 @@
 /** Idioma usado na fala e no reconhecimento. */
 export const VOICE_LANG = "pt-BR";
 
+/** Microfone entregue pelo navegador, reduzido ao que a interface usa. */
+export type MediaStreamLike = { getTracks: () => Array<{ stop: () => void }> };
+
+/** Parte de `navigator.mediaDevices` usada pela interface. */
+export type MediaDevicesLike = {
+  getUserMedia: (constraints: { audio: boolean }) => Promise<MediaStreamLike>;
+};
+
+/** Resultado do pedido de acesso ao microfone. */
+export type MicAccess = { ok: true } | { ok: false; message: string };
+
 /** Resultado individual de reconhecimento (subconjunto da API nativa). */
 export type RecognitionResultLike = {
   isFinal: boolean;
@@ -30,7 +41,7 @@ export type RecognitionLike = {
   stop: () => void;
   abort: () => void;
   onresult: ((event: RecognitionEventLike) => void) | null;
-  onerror: ((event: unknown) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
 };
 
@@ -67,6 +78,81 @@ export function isRecognitionSupported(win: VoiceWindowLike | undefined): boolea
 /** O navegador consegue falar em voz alta? */
 export function isSpeechSupported(win: VoiceWindowLike | undefined): boolean {
   return Boolean(win?.speechSynthesis && win?.SpeechSynthesisUtterance);
+}
+
+/**
+ * Mensagem para o erro do `getUserMedia`, em português.
+ *
+ * O motivo vem do campo `name` do erro do navegador.
+ */
+export function micErrorMessage(error: { name?: string } | undefined): string {
+  switch (error?.name) {
+    case "NotAllowedError":
+    case "SecurityError":
+      return "O navegador bloqueou o microfone. Permita o microfone no cadeado do endereço e tente de novo.";
+    case "NotFoundError":
+    case "DevicesNotFoundError":
+      return "Nenhum microfone encontrado. Conecte um microfone e tente de novo.";
+    case "NotReadableError":
+    case "TrackStartError":
+      return "O microfone está em uso por outro programa. Feche o outro programa e tente de novo.";
+    case "TimeoutError":
+      return "O navegador não respondeu ao pedido de microfone. Verifique a permissão no cadeado do endereço e tente de novo.";
+    default:
+      return "Não foi possível abrir o microfone. Verifique o aparelho e tente de novo.";
+  }
+}
+
+/**
+ * Mensagem para o erro do reconhecimento de fala, em português.
+ *
+ * Devolve texto vazio quando a pessoa parou o reconhecimento.
+ */
+export function recognitionErrorMessage(code: string | undefined): string {
+  switch (code) {
+    case "not-allowed":
+    case "service-not-allowed":
+      return "O navegador bloqueou o microfone. Permita o microfone no cadeado do endereço e tente de novo.";
+    case "no-speech":
+      return "Não ouvi nenhuma fala. Tente de novo.";
+    case "audio-capture":
+      return "Nenhum microfone encontrado. Conecte um microfone e tente de novo.";
+    case "network":
+      return "O reconhecimento de fala precisa de rede. Verifique a conexão e tente de novo.";
+    case "aborted":
+      return "";
+    default:
+      return "O reconhecimento de fala falhou. Tente de novo.";
+  }
+}
+
+/**
+ * Pede o microfone ao navegador antes do reconhecimento.
+ *
+ * O pedido mostra o aviso de permissão uma vez. Depois que a pessoa permite,
+ * o navegador guarda a escolha para o endereço. O fluxo de áudio é fechado no
+ * fim, porque o reconhecimento de fala abre o próprio fluxo.
+ */
+export async function ensureMicrophoneAccess(
+  media: MediaDevicesLike | undefined,
+  timeoutMs = 8000,
+): Promise<MicAccess> {
+  if (!media?.getUserMedia) {
+    return { ok: false, message: "Este navegador não entrega o microfone. Use o campo de texto." };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject({ name: "TimeoutError" }), timeoutMs);
+    });
+    const stream = await Promise.race([media.getUserMedia({ audio: true }), timeout]);
+    stream.getTracks().forEach((track) => track.stop());
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: micErrorMessage(error as { name?: string }) };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**

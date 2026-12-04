@@ -4,9 +4,12 @@ import type { OrbInput } from "@/components/orb";
 import { API_BASE, PROTOCOL_VERSION, WS_URL } from "@/lib/api";
 import {
   createRecognition,
+  ensureMicrophoneAccess,
+  recognitionErrorMessage,
   speakText,
   stopSpeaking,
   transcriptFrom,
+  type MediaDevicesLike,
   type RecognitionLike,
   type VoiceWindowLike,
 } from "@/lib/voice";
@@ -355,7 +358,7 @@ function Index() {
   sendRef.current = send;
 
   /** Alterna o microfone: transcreve a fala no navegador e envia como texto. */
-  const toggleMic = () => {
+  const toggleMic = async () => {
     if (mic === "on") {
       recRef.current?.stop();
       return;
@@ -366,15 +369,28 @@ function Index() {
       setError("Este navegador não transcreve fala. Use o campo de texto.");
       return;
     }
+    // Pede o microfone antes do reconhecimento. Sem permissão o navegador
+    // bloqueia a captura, então a pessoa recebe o motivo na tela.
+    const access = await ensureMicrophoneAccess(
+      (navigator as unknown as { mediaDevices?: MediaDevicesLike }).mediaDevices,
+    );
+    if (!access.ok) {
+      setMic("off");
+      setSt("idle");
+      setError(access.message);
+      return;
+    }
     recognition.onresult = (event) => {
       const said = transcriptFrom(event);
       if (said) setText(said);
       const last = event.results[event.results.length - 1];
       if (last?.isFinal && said) void sendRef.current(said);
     };
-    recognition.onerror = () => {
+    recognition.onerror = (event) => {
       setMic("off");
       setSt("idle");
+      const message = recognitionErrorMessage(event?.error);
+      if (message) setError(message);
     };
     recognition.onend = () => setMic("off");
     recRef.current = recognition;
@@ -609,7 +625,7 @@ function Index() {
             ) : (
               <>
                 <button
-                  onClick={toggleMic}
+                  onClick={() => void toggleMic()}
                   aria-pressed={mic === "on"}
                   disabled={mic === "unsupported"}
                   className={`rounded-md border px-3 py-1.5 ${mic === "on" ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}

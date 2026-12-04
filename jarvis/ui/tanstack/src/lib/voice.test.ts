@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   VOICE_LANG,
   createRecognition,
+  ensureMicrophoneAccess,
   isRecognitionSupported,
   isSpeechSupported,
+  micErrorMessage,
+  recognitionErrorMessage,
   speakText,
   stopSpeaking,
   transcriptFrom,
+  type MediaDevicesLike,
   type RecognitionEventLike,
   type RecognitionLike,
   type UtteranceLike,
@@ -153,6 +157,72 @@ describe("speakText", () => {
     expect(created?.pitch).toBe(0.7);
     expect(speak.mock.calls[0]?.[0]).toBe(created);
     expect((created as unknown as { text: string }).text).toBe("Sistemas operacionais");
+  });
+});
+
+describe("ensureMicrophoneAccess", () => {
+  it("devolve ok e fecha as faixas quando o navegador entrega o microfone", async () => {
+    const stop = vi.fn();
+    const media: MediaDevicesLike = {
+      getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop }, { stop }] }),
+    };
+
+    await expect(ensureMicrophoneAccess(media)).resolves.toEqual({ ok: true });
+    expect(media.getUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("explica o motivo quando a permissão está bloqueada", async () => {
+    const media: MediaDevicesLike = {
+      getUserMedia: vi.fn().mockRejectedValue({ name: "NotAllowedError" }),
+    };
+
+    const result = await ensureMicrophoneAccess(media);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("bloqueou o microfone");
+  });
+
+  it("desiste quando o navegador não responde ao pedido", async () => {
+    const media: MediaDevicesLike = {
+      getUserMedia: vi.fn().mockReturnValue(new Promise(() => {})),
+    };
+
+    const result = await ensureMicrophoneAccess(media, 20);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("não respondeu ao pedido");
+  });
+
+  it("avisa quando o navegador não tem a API de microfone", async () => {
+    const result = await ensureMicrophoneAccess(undefined);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("não entrega o microfone");
+  });
+});
+
+describe("micErrorMessage", () => {
+  it("traduz os erros conhecidos do getUserMedia", () => {
+    expect(micErrorMessage({ name: "NotAllowedError" })).toContain("bloqueou o microfone");
+    expect(micErrorMessage({ name: "NotFoundError" })).toContain("Nenhum microfone");
+    expect(micErrorMessage({ name: "NotReadableError" })).toContain("em uso por outro programa");
+    expect(micErrorMessage({ name: "ErroDesconhecido" })).toContain("Verifique o aparelho");
+    expect(micErrorMessage(undefined)).toContain("Verifique o aparelho");
+  });
+});
+
+describe("recognitionErrorMessage", () => {
+  it("traduz os erros do reconhecimento", () => {
+    expect(recognitionErrorMessage("not-allowed")).toContain("bloqueou o microfone");
+    expect(recognitionErrorMessage("no-speech")).toContain("Não ouvi nenhuma fala");
+    expect(recognitionErrorMessage("audio-capture")).toContain("Nenhum microfone");
+    expect(recognitionErrorMessage("network")).toContain("precisa de rede");
+    expect(recognitionErrorMessage("service-not-allowed")).toContain("bloqueou o microfone");
+  });
+
+  it("não mostra aviso quando a pessoa para o reconhecimento", () => {
+    expect(recognitionErrorMessage("aborted")).toBe("");
   });
 });
 
