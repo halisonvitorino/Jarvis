@@ -2,7 +2,7 @@
 
 Just A Rather Very Intelligent System - assistente pessoal local para Windows.
 
-Estado atual: **Phase 1 - Core Chat Assistant**, em validação local. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. A validação com um serviço e modelos IA reais ainda está pendente. Voz, visão, automação e agentes não estão implementados. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
+Estado atual: **voz e visão básicas integradas**. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. O microfone do navegador envia áudio ao servidor. O servidor transcreve a fala e devolve o texto. A fala da resposta é sintetizada no servidor e reproduzida no navegador. A captura de tela exige confirmação. A visão multimodal funciona nos provedores que aceitam imagem. A validação com um serviço e modelos IA reais ainda está pendente. Automação e agentes não estão implementados. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
 
 ## Requisitos
 
@@ -15,9 +15,13 @@ Estado atual: **Phase 1 - Core Chat Assistant**, em validação local. A interfa
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
+pip install -e ".[dev,voice,vision]"
 Copy-Item .env.example .env
 ```
+
+Os extras `voice` e `vision` são opcionais. A aplicação inicia sem eles.
+Sem os extras, o microfone e a captura de tela respondem com um erro claro.
+O arquivo `requirements.txt` lista o ambiente completo de desenvolvimento.
 
 ## Execução
 
@@ -77,6 +81,21 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_LOG_BACKUP_COUNT` | `5`              | Quantidade de arquivos rotacionados mantidos    |
 | `JARVIS_DATA_DIR`         | `data`           | Diretório de dados                              |
 | `JARVIS_DATABASE_PATH`    | `data/jarvis.db` | Arquivo SQLite                                  |
+| `JARVIS_STT_MODEL_SIZE`   | `base`           | Tamanho do modelo de fala (Whisper)              |
+| `JARVIS_STT_LANGUAGE`     | `pt`             | Idioma da fala.                                    |
+| `JARVIS_STT_TIMEOUT`      | `30`             | Prazo de uma transcrição, em segundos           |
+| `JARVIS_TTS_MAX_CHARACTERS` | `2000`        | Limite do texto da fala                          |
+| `JARVIS_CAPTURE_ENABLED`  | `true`           | Permite a captura de tela                         |
+
+## Voz e visão
+
+A voz usa `faster-whisper` para transcrever e `piper-tts` para sintetizar.
+O navegador captura o microfone e envia blocos de 250 ms ao servidor.
+O servidor devolve o WAV em `POST /api/voice/speak`. O navegador reproduz.
+A captura de tela exige confirmação do usuário. Veja
+[docs/protocolo-ws.md](docs/protocolo-ws.md).
+A variável de build `VITE_JARVIS_BROWSER_STT=1` liga a transcrição do
+navegador como alternativa quando o servidor responde `stt_unavailable`.
 
 ## Estrutura
 
