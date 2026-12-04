@@ -3,12 +3,20 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import type { OrbInput } from "@/components/orb";
 import { API_BASE, PROTOCOL_VERSION, WS_URL } from "@/lib/api";
 import {
+  startCapture,
+  type Capture,
+  type CaptureMessage,
+} from "@/lib/audio-capture";
+import {
   createRecognition,
   ensureMicrophoneAccess,
+  playSpeech,
   recognitionErrorMessage,
+  speakableText,
   speakText,
   stopSpeaking,
   transcriptFrom,
+  type AudioWindowLike,
   type MediaDevicesLike,
   type RecognitionLike,
   type VoiceWindowLike,
@@ -59,6 +67,9 @@ const VOICES = [
 ] as const;
 /** Tom do TTS do navegador por perfil de voz (0.1 a 2). */
 const TTS_PITCH: Record<string, number> = { grave: 0.7, medio: 1, agudo: 1.35 };
+/** Alternativa de transcrição do navegador: só com `VITE_JARVIS_BROWSER_STT=1`. */
+const BROWSER_STT =
+  (import.meta.env as Record<string, string | undefined>)["VITE_JARVIS_BROWSER_STT"] === "1";
 const newConv = (): Conv => ({
   id: crypto.randomUUID(),
   title: "Nova conversa",
@@ -110,6 +121,7 @@ function Index() {
   const [mic, setMic] = useState<"off" | "on" | "unsupported">("off");
   const simSpeak = useRef(0);
   const recRef = useRef<RecognitionLike | null>(null);
+  const captureRef = useRef<Capture | null>(null);
   const activeRef = useRef("");
   activeRef.current = activeId;
   const soundRef = useRef(sound);
@@ -243,10 +255,16 @@ function Index() {
         try {
           const m = JSON.parse(e.data);
           if (m.v !== PROTOCOL_VERSION) return;
-          if (m.type === "state") setSt(m.value);
-          else if (m.type === "error") {
+          if (m.type === "state") {
+            // D-003: o estado `speaking` segue play/ended do elemento de áudio.
+            if (m.value !== "speaking") setSt(m.value);
+          } else if (m.type === "error") {
             setError(m.message ?? "Erro no protocolo do servidor.");
             setSt("idle");
+            setMic("off");
+            if (m.code === "stt_unavailable" && BROWSER_STT) {
+              void startBrowserMic();
+            }
           } else if (m.type === "audio") {
             data.current.rms = m.rms ?? 0;
             data.current.bands = m.bands ?? [];
@@ -308,12 +326,37 @@ function Index() {
     return () => cancelAnimationFrame(raf);
   }, [sim, voice]);
 
-  /** Fala no navegador (TTS), respeitando o botão de mudo e o tom escolhido. */
+  /**
+   * Fala no navegador: pede o WAV ao servidor e toca com `HTMLAudioElement`.
+   *
+   * Sem o servidor, usa a voz do navegador como alternativa.
+   */
   function say(t: string) {
-    if (!soundRef.current) return;
-    speakText(window as unknown as VoiceWindowLike, t, {
-      pitch: TTS_PITCH[voiceRef.current] ?? 1,
-    });
+    if (!soundRef.current || !t.trim()) return;
+    const fallback = () =>
+      speakText(window as unknown as VoiceWindowLike, t, {
+        pitch: TTS_PITCH[voiceRef.current] ?? 1,
+      });
+    void fetch(`${API_BASE}/api/voice/speak`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t.slice(0, 2000) }),
+      credentials: "omit",
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`TTS ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const tocando = playSpeech(window as unknown as AudioWindowLike, url, {
+          onPlay: () => setSt("speaking"),
+          onEnded: () => {
+            URL.revokeObjectURL(url);
+            setSt("idle");
+          },
+        });
+        if (!tocando) throw new Error("sem Audio");
+      })
+      .catch(() => fallback());
   }
 
   const speak = (p = PHRASES[Math.floor(Math.random() * PHRASES.length)] ?? "") => {
@@ -357,20 +400,60 @@ function Index() {
   const sendRef = useRef(send);
   sendRef.current = send;
 
-  /** Alterna o microfone: transcreve a fala no navegador e envia como texto. */
+  /**
+   * Alterna o microfone: captura o áudio real e envia ao backend (D-004).
+   *
+   * O segundo toque encerra a captura e libera as faixas do microfone.
+   */
   const toggleMic = async () => {
-    if (mic === "on") {
-      recRef.current?.stop();
+    const atual = captureRef.current;
+    if (atual) {
+      atual.stop();
+      captureRef.current = null;
+      setMic("off");
+      setSt("thinking");
       return;
     }
+    const media = (navigator as unknown as { mediaDevices?: MediaDevicesLike })
+      .mediaDevices;
+    if (!media) {
+      setMic("unsupported");
+      setError("Este navegador não entrega o microfone. Use o campo de texto.");
+      return;
+    }
+    // O destino dos blocos é o WebSocket do chat. Sem socket, a captura não
+    // abre: o texto fica no campo até a conexão voltar.
+    const sink = (message: CaptureMessage) => {
+      const socket = wsRef.current;
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+      }
+    };
+    const result = await startCapture({ media, sink });
+    if (!result.ok) {
+      setMic("off");
+      setSt("idle");
+      setError(result.message);
+      return;
+    }
+    captureRef.current = result.capture;
+    setError("");
+    setMic("on");
+    setSt("listening");
+  };
+
+  /**
+   * Alternativa de transcrição do navegador (D-004).
+   *
+   * Roda apenas com `VITE_JARVIS_BROWSER_STT=1` e depois de `stt_unavailable`.
+   */
+  async function startBrowserMic() {
     const recognition = createRecognition(window as unknown as VoiceWindowLike);
     if (!recognition) {
       setMic("unsupported");
       setError("Este navegador não transcreve fala. Use o campo de texto.");
       return;
     }
-    // Pede o microfone antes do reconhecimento. Sem permissão o navegador
-    // bloqueia a captura, então a pessoa recebe o motivo na tela.
     const access = await ensureMicrophoneAccess(
       (navigator as unknown as { mediaDevices?: MediaDevicesLike }).mediaDevices,
     );
@@ -403,7 +486,7 @@ function Index() {
       setMic("off");
       setSt("idle");
     }
-  };
+  }
 
   const active = convs.find((c) => c.id === activeId);
   const shown = convs

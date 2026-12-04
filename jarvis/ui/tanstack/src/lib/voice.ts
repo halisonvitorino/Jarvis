@@ -189,6 +189,36 @@ export function transcriptFrom(event: RecognitionEventLike): string {
   return (final || interim).trim();
 }
 
+/** Símbolos que a voz do navegador lê como palavras ("barra", "asterisco"). */
+const SPEECH_SYMBOLS = /[^\p{L}\p{N}\s.,?!:;'"()%\-]/gu;
+
+/**
+ * Remove a formatação Markdown e os símbolos antes da fala.
+ *
+ * O navegador fala o nome de alguns símbolos. Por exemplo, ele fala "barra"
+ * para `/` e "asterisco" para `*`. Esta função devolve só o texto falado.
+ */
+export function speakableText(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, "Veja o código na tela.")
+    .replace(/<\/?[a-zA-Z][^>]*>/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/gm, " ")
+    .replace(/\s*\|\s*/g, " ")
+    .replace(/^\s*([-*_])(?:\s*\1){2,}\s*$/gm, " ")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, "")
+    .replace(/\s*(?:-{1,2}>|={1,2}>|[←↑→↓↔])\s*/g, " ")
+    .replace(/[*_~]+/g, " ")
+    .replace(SPEECH_SYMBOLS, " ")
+    .replace(/(?:\.\s*){2,}/g, ". ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
  * Fala o texto no navegador. Devolve `false` quando não há suporte ou o texto
  * está vazio. A fala anterior é cancelada para não sobrepor respostas.
@@ -198,7 +228,7 @@ export function speakText(
   text: string,
   options: { pitch?: number; rate?: number } = {},
 ): boolean {
-  const content = text.trim();
+  const content = speakableText(text);
   const synthesis = win?.speechSynthesis;
   const Utterance = win?.SpeechSynthesisUtterance;
   if (!content || !synthesis || !Utterance) return false;
@@ -212,7 +242,55 @@ export function speakText(
   return true;
 }
 
-/** Interrompe qualquer fala em andamento. */
+/** Elemento de áudio do navegador reduzido ao que a interface usa. */
+export type AudioLike = {
+  src: string;
+  play: () => Promise<void> | void;
+  pause: () => void;
+  onplay: (() => void) | null;
+  onended: (() => void) | null;
+};
+
+/** Janela com o construtor `Audio` (injetável nos testes). */
+export type AudioWindowLike = VoiceWindowLike & {
+  Audio?: new (src: string) => AudioLike;
+};
+
+/** Eventos de reprodução usados para o estado da esfera. */
+export type SpeechHandlers = { onPlay?: () => void; onEnded?: () => void };
+
+let currentAudio: AudioLike | null = null;
+
+/**
+ * Toca o WAV recebido do servidor com um `HTMLAudioElement`.
+ *
+ * Devolve `false` quando o navegador não tem o construtor `Audio` ou a URL
+ * está vazia. A fala anterior é interrompida antes da nova.
+ */
+export function playSpeech(
+  win: AudioWindowLike | undefined,
+  url: string,
+  handlers: SpeechHandlers = {},
+): boolean {
+  const AudioCtor = win?.Audio;
+  if (!AudioCtor || !url) return false;
+
+  stopSpeaking(win);
+  const audio = new AudioCtor(url);
+  currentAudio = audio;
+  audio.onplay = () => handlers.onPlay?.();
+  audio.onended = () => {
+    if (currentAudio === audio) currentAudio = null;
+    handlers.onEnded?.();
+  };
+  void audio.play();
+  return true;
+}
+
+/** Interrompe qualquer fala em andamento (voz do navegador ou WAV). */
 export function stopSpeaking(win: VoiceWindowLike | undefined): void {
   win?.speechSynthesis?.cancel();
+  const audio = currentAudio;
+  currentAudio = null;
+  audio?.pause();
 }
