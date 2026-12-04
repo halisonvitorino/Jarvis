@@ -9,7 +9,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-MAX_REQUEST_BODY_BYTES = 64 * 1024
+#: Limite do corpo HTTP. Cobre uma imagem de 5 MiB em base64 (D-007).
+MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024
 ALLOWED_WS_ORIGIN_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # O frontend roda em servidor de desenvolvimento (Vite) em outra porta do

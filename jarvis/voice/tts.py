@@ -17,6 +17,8 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from jarvis.speech_text import clean_text_for_tts
+
 logger = logging.getLogger(__name__)
 
 
@@ -85,6 +87,8 @@ class TextToSpeech:
         Raises:
             TTSError: Se o modelo nao estiver carregado ou falhar a sintese.
         """
+        text = clean_text_for_tts(text)
+
         if not self._is_loaded:
             self.load_model()
 
@@ -109,6 +113,29 @@ class TextToSpeech:
             raise TTSError(f"Falha ao sintetizar texto: {exc}") from exc
         logger.debug("Sintese TTS concluida: %s -> %s", text[:50], output_file)
         return output_file
+
+    def synthesize_bytes(self, text: str) -> bytes:
+        """Sintetiza texto e devolve o WAV em memória (D-003).
+
+        O arquivo temporário existe só durante a chamada. Nenhum arquivo vai
+        para ``data/``.
+
+        Args:
+            text: Texto para converter em fala.
+
+        Returns:
+            Bytes de um arquivo WAV.
+
+        Raises:
+            TTSError: Se a síntese falhar ou o texto ficar vazio.
+        """
+        import tempfile
+        from pathlib import Path as _Path
+
+        with tempfile.TemporaryDirectory(prefix="jarvis-tts-") as directory:
+            output_file = _Path(directory) / "speech.wav"
+            path = self.synthesize(text, str(output_file))
+            return _Path(path).read_bytes()
 
     def synthesize_and_play(self, text: str) -> None:
         """
