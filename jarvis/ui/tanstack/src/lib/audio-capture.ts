@@ -15,6 +15,12 @@ export const CAPTURE_RATE = 16000;
 export const CAPTURE_CHUNK_MS = 250;
 /** Quantidade de amostras por bloco. */
 export const CAPTURE_CHUNK_SAMPLES = (CAPTURE_RATE * CAPTURE_CHUNK_MS) / 1000;
+/** Tempo de silêncio que encerra a fala, em milissegundos. */
+export const CAPTURE_SILENCE_MS = 1200;
+/** Nível de RMS que conta como fala. */
+export const CAPTURE_SPEECH_RMS = 0.02;
+/** Limite de uma fala, em milissegundos. Fica abaixo do limite do servidor. */
+export const CAPTURE_MAX_MS = 25000;
 
 /** Mensagem enviada ao WebSocket durante a captura. */
 export type CaptureMessage = Record<string, unknown>;
@@ -54,20 +60,45 @@ export type CaptureOptions = {
   sink: CaptureSink;
   context?: AudioContextLike;
   contextCtor?: new () => AudioContextLike;
-  chunkSamples?: number;
+  /** Silêncio, depois da fala, que encerra a captura. */
+  silenceMs?: number;
+  /** Nível de RMS que conta como fala. */
+  speechRms?: number;
+  /** Limite de duração da captura. */
+  maxMs?: number;
+  /** Aviso de que a captura parou sozinha. */
+  onAutoStop?: () => void;
 };
 
 /** Captura em andamento. */
-export type Capture = { stop: () => void; flush: (samples: Float32Array) => void };
+export type Capture = {
+  /** Encerra a fala e envia `audio_end`. */
+  stop: () => void;
+  /** Fecha o microfone sem enviar `audio_end`. */
+  abort: () => void;
+};
 
 /** Resultado de `startCapture`. */
 export type StartCaptureResult =
   | { ok: true; capture: Capture }
   | { ok: false; message: string };
 
+/**
+ * Nível RMS das amostras (0 a 1).
+ *
+ * A captura usa o nível para achar o fim da fala.
+ */
+function level(samples: Float32Array): number {
+  let sum = 0;
+  for (let index = 0; index < samples.length; index += 1) {
+    const value = samples[index] ?? 0;
+    sum += value * value;
+  }
+  return samples.length ? Math.sqrt(sum / samples.length) : 0;
+}
+
 /** Converte amostras float em PCM 16 bits mono. */
-function toPcm16(samples: Float32Array): Int16Array {
-  const pcm = new Int16Array(samples.length);
+function toPcm16(samples: Float32Array): Int16Array {  const pcm = new Int16Array(samples.length);
   for (let index = 0; index < samples.length; index += 1) {
     const value = Math.max(-1, Math.min(1, samples[index] ?? 0));
     pcm[index] = Math.round(value * 32767);
@@ -114,6 +145,8 @@ export function resample(
 /**
  * Abre o microfone e começa a enviar blocos.
  *
+ * A captura para sozinha no silêncio depois da fala ou no limite de tempo.
+ *
  * Devolve `{ ok: false, message }` quando o microfone não abre ou quando o
  * navegador não tem `AudioContext`. Nunca cria a captura sem permissão.
  */
@@ -153,10 +186,14 @@ export async function startCapture(
     };
   }
 
-  const chunkSamples = options.chunkSamples ?? CAPTURE_CHUNK_SAMPLES;
+  const silenceMs = options.silenceMs ?? CAPTURE_SILENCE_MS;
+  const speechRms = options.speechRms ?? CAPTURE_SPEECH_RMS;
+  const maxMs = options.maxMs ?? CAPTURE_MAX_MS;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   let pending: number[] = [];
   let seq = 0;
   let stopped = false;
+  let lastVoiceAt: number | null = null;
   let source: { connect: (node: unknown) => void; disconnect?: () => void } | null =
     null;
   let processor: ScriptProcessorLike | null = null;
@@ -169,21 +206,41 @@ export async function startCapture(
     seq += 1;
   };
 
+  const end = (notify: boolean) => {
+    if (stopped) return;
+    stopped = true;
+    if (deadline !== undefined) clearTimeout(deadline);
+    if (notify) {
+      emit();
+      sink({ type: "audio_end" });
+    }
+    processor?.disconnect();
+    source?.disconnect?.();
+    stream.getTracks().forEach((track) => track.stop());
+    void context.close?.();
+  };
+
   const flush = (samples: Float32Array) => {
     if (stopped || samples.length === 0) return;
     const resampled = resample(samples, context.sampleRate, CAPTURE_RATE);
+    if (level(resampled) >= speechRms) lastVoiceAt = Date.now();
     for (let index = 0; index < resampled.length; index += 1) {
       pending.push(resampled[index] ?? 0);
     }
-    while (pending.length >= chunkSamples) {
-      const bloco = pending.slice(0, chunkSamples);
-      pending = pending.slice(chunkSamples);
+    while (pending.length >= CAPTURE_CHUNK_SAMPLES) {
+      const bloco = pending.slice(0, CAPTURE_CHUNK_SAMPLES);
+      pending = pending.slice(CAPTURE_CHUNK_SAMPLES);
       sink({
         type: "audio_chunk",
         seq,
         data: toBase64(toPcm16(Float32Array.from(bloco))),
       });
       seq += 1;
+    }
+    // O silêncio depois da fala fecha a fala e o servidor transcreve.
+    if (lastVoiceAt !== null && Date.now() - lastVoiceAt >= silenceMs) {
+      end(true);
+      options.onAutoStop?.();
     }
   };
 
@@ -207,16 +264,15 @@ export async function startCapture(
     format: "pcm16",
   });
 
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    emit();
-    sink({ type: "audio_end" });
-    processor?.disconnect();
-    source?.disconnect?.();
-    stream.getTracks().forEach((track) => track.stop());
-    void context.close?.();
-  };
+  // O prazo fecha a captura mesmo sem blocos de áudio (microfone mudo ou
+  // desligado no meio da fala).
+  deadline = setTimeout(() => {
+    end(true);
+    options.onAutoStop?.();
+  }, maxMs);
 
-  return { ok: true, capture: { stop, flush } };
+  return {
+    ok: true,
+    capture: { stop: () => end(true), abort: () => end(false) },
+  };
 }

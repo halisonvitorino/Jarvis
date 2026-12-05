@@ -248,6 +248,10 @@ function Index() {
         setConn("off");
       };
       ws.onclose = () => {
+        // Sem socket, a captura fica sem destino: o microfone fecha agora.
+        captureRef.current?.abort();
+        captureRef.current = null;
+        setMic("off");
         setConn("reconnecting");
         if (!stop) timer = setTimeout(open, 1500);
       };
@@ -259,6 +263,9 @@ function Index() {
             // D-003: o estado `speaking` segue play/ended do elemento de áudio.
             if (m.value !== "speaking") setSt(m.value);
           } else if (m.type === "error") {
+            // Um erro da fala fecha o microfone, sem enviar audio_end de novo.
+            captureRef.current?.abort();
+            captureRef.current = null;
             setError(m.message ?? "Erro no protocolo do servidor.");
             setSt("idle");
             setMic("off");
@@ -403,15 +410,20 @@ function Index() {
   /**
    * Alterna o microfone: captura o áudio real e envia ao backend (D-004).
    *
-   * O segundo toque encerra a captura e libera as faixas do microfone.
+   * O segundo toque encerra a captura. O silêncio depois da fala também
+   * encerra a captura e o servidor transcreve.
    */
+  const finishCapture = () => {
+    captureRef.current = null;
+    setMic("off");
+    setSt("thinking");
+  };
+
   const toggleMic = async () => {
     const atual = captureRef.current;
     if (atual) {
       atual.stop();
-      captureRef.current = null;
-      setMic("off");
-      setSt("thinking");
+      finishCapture();
       return;
     }
     const media = (navigator as unknown as { mediaDevices?: MediaDevicesLike })
@@ -425,11 +437,18 @@ function Index() {
     // abre: o texto fica no campo até a conexão voltar.
     const sink = (message: CaptureMessage) => {
       const socket = wsRef.current;
-      if (socket?.readyState === WebSocket.OPEN) {
+      if (socket?.readyState !== WebSocket.OPEN) return;
+      try {
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+      } catch {
+        // O socket fechou no meio da fala. O evento de fechamento para a captura.
       }
     };
-    const result = await startCapture({ media, sink });
+    const result = await startCapture({
+      media,
+      sink,
+      onAutoStop: finishCapture,
+    });
     if (!result.ok) {
       setMic("off");
       setSt("idle");

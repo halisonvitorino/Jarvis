@@ -22,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.core.bootstrap import bootstrap
+from jarvis.core.config import Settings
 from jarvis.memory.memory_manager import warm_up_embeddings
 from jarvis.ui.middlewares import (
     LOCAL_DEV_ORIGIN_REGEX,
@@ -32,15 +33,42 @@ from jarvis.ui.middlewares import (
 )
 from jarvis.ui.routes_http import STATIC_DIR, build_http_router
 from jarvis.ui.routes_ws import build_ws_router
+from jarvis.vision.screenshot import ScreenCapture
+from jarvis.voice.stt import SpeechToText
 from jarvis.voice.tts import TextToSpeech
 
 __all__ = ["create_app", "app", "MAX_REQUEST_BODY_BYTES"]
+
+
+def _load_project_tts() -> TextToSpeech | None:
+    """Carrega o Piper dos modelos do projeto. Devolve ``None`` se faltar."""
+    project_root = Path(__file__).resolve().parent.parent.parent
+    models_dir = project_root / "data" / "voice" / "models"
+    onnx_path = models_dir / "pt_BR-jeff-medium.onnx"
+    config_path = models_dir / "pt_BR-jeff-medium.onnx.json"
+
+    if not onnx_path.exists() or not config_path.exists():
+        print(f"Modelos TTS não encontrados em: {models_dir}")
+        return None
+
+    try:
+        tts = TextToSpeech(model_path=str(onnx_path), config_path=str(config_path))
+        tts.load_model()
+    except Exception as exc:  # noqa: BLE001 - TTS é opcional
+        print(f"Não foi possível carregar TTS automático: {exc}")
+        return None
+
+    print("TTS automático carregado dos modelos do projeto")
+    return tts
 
 
 def create_app(
     manager: ConversationManager | None = None,
     tts: TextToSpeech | None = None,
     load_tts: bool = True,
+    stt: SpeechToText | None = None,
+    settings: Settings | None = None,
+    capture: ScreenCapture | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -57,23 +85,7 @@ def create_app(
         ).start()
 
         if tts is None and load_tts:
-            # Aponta para a pasta 'data' na raiz do projeto (3 níveis acima de api.py)
-            project_root = Path(__file__).resolve().parent.parent.parent
-            models_dir = project_root / "data" / "voice" / "models"
-            onnx_path = models_dir / "pt_BR-jeff-medium.onnx"
-            json_path = models_dir / "pt_BR-jeff-medium.onnx.json"
-
-            if onnx_path.exists() and json_path.exists():
-                try:
-                    tts = TextToSpeech(
-                        model_path=str(onnx_path), config_path=str(json_path)
-                    )
-                    tts.load_model()
-                    print("TTS automático carregado dos modelos do projeto")
-                except Exception as exc:  # noqa: BLE001 - TTS é opcional
-                    print(f"Não foi possível carregar TTS automático: {exc}")
-            else:
-                print(f"Modelos TTS não encontrados em: {models_dir}")
+            tts = _load_project_tts()
 
         try:
             yield
@@ -105,9 +117,21 @@ def create_app(
     # Thread pool for running synchronous chat() in WebSocket
     executor = ThreadPoolExecutor(max_workers=4)
 
+    # O STT carrega o modelo na primeira fala. A construção é barata.
+    speech_to_text = stt or SpeechToText()
+
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-    app.include_router(build_http_router(conversation_manager, lambda: tts))
-    app.include_router(build_ws_router(conversation_manager, executor))
+    app.include_router(
+        build_http_router(
+            conversation_manager,
+            lambda: tts,
+            settings=settings,
+            capture=capture,
+        )
+    )
+    app.include_router(
+        build_ws_router(conversation_manager, executor, speech_to_text, lambda: tts)
+    )
     return app
 
 

@@ -102,6 +102,100 @@ describe("startCapture", () => {
     expect(contexto.fechado).toBe(1);
   });
 
+  it("encerra a captura depois da fala e do silêncio", async () => {
+    const mensagens: CaptureMessage[] = [];
+    const contexto = new ContextoFalso();
+    const parar = vi.fn();
+    const aviso = vi.fn();
+    const resultado = await startCapture({
+      media: microfone(parar),
+      sink: (mensagem) => mensagens.push(mensagem),
+      context: contexto,
+      silenceMs: 0,
+      onAutoStop: aviso,
+    });
+
+    expect(resultado.ok).toBe(true);
+    if (!resultado.ok) return;
+
+    contexto.entregar(bloco(0.5));
+    contexto.entregar(bloco(0));
+
+    expect(mensagens[mensagens.length - 1]).toEqual({ type: "audio_end" });
+    expect(aviso).toHaveBeenCalledTimes(1);
+    expect(parar).toHaveBeenCalledTimes(1);
+    expect(contexto.fechado).toBe(1);
+  });
+
+  it("não encerra a captura quando o silêncio vem antes da fala", async () => {
+    const contexto = new ContextoFalso();
+    const aviso = vi.fn();
+    const resultado = await startCapture({
+      media: microfone(),
+      sink: vi.fn(),
+      context: contexto,
+      silenceMs: 0,
+      onAutoStop: aviso,
+    });
+
+    expect(resultado.ok).toBe(true);
+    if (!resultado.ok) return;
+
+    contexto.entregar(bloco(0));
+
+    expect(aviso).not.toHaveBeenCalled();
+    resultado.capture.stop();
+  });
+
+  it("o limite de tempo encerra a captura sem blocos de áudio", async () => {
+    vi.useFakeTimers();
+    try {
+      const mensagens: CaptureMessage[] = [];
+      const contexto = new ContextoFalso();
+      const aviso = vi.fn();
+      const resultado = await startCapture({
+        media: microfone(),
+        sink: (mensagem) => mensagens.push(mensagem),
+        context: contexto,
+        maxMs: 1000,
+        onAutoStop: aviso,
+      });
+
+      expect(resultado.ok).toBe(true);
+      if (!resultado.ok) return;
+
+      vi.advanceTimersByTime(1000);
+
+      expect(mensagens[mensagens.length - 1]).toEqual({ type: "audio_end" });
+      expect(aviso).toHaveBeenCalledTimes(1);
+      expect(contexto.fechado).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("abort não envia audio_end", async () => {
+    const mensagens: CaptureMessage[] = [];
+    const contexto = new ContextoFalso();
+    const parar = vi.fn();
+    const resultado = await startCapture({
+      media: microfone(parar),
+      sink: (mensagem) => mensagens.push(mensagem),
+      context: contexto,
+    });
+
+    expect(resultado.ok).toBe(true);
+    if (!resultado.ok) return;
+
+    resultado.capture.abort();
+
+    expect(mensagens).toEqual([
+      { type: "audio_start", sample_rate: CAPTURE_RATE, format: "pcm16" },
+    ]);
+    expect(parar).toHaveBeenCalledTimes(1);
+    expect(contexto.fechado).toBe(1);
+  });
+
   it("permissão negada não cria a captura", async () => {
     const sink = vi.fn();
     const media: MediaDevicesLike = {

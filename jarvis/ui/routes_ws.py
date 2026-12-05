@@ -151,6 +151,9 @@ def build_ws_router(
                         chunk = _decode_audio(message.get("data"))
                         utterance.add(message.get("seq"), chunk)
                     except UtteranceError as exc:
+                        # A fala perdeu a ordem. Descarta o buffer para o
+                        # cliente começar outra fala na mesma conexão.
+                        utterance.reset()
                         await websocket.send_text(
                             dumps("error", code=exc.code, message=str(exc))
                         )

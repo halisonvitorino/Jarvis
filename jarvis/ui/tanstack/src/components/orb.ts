@@ -1,8 +1,9 @@
 // Browser-only: imported dynamically after mount.
 import * as THREE from "three";
 import { analyzeVoice } from "./audio-analysis";
+import { orbIntensity, type OrbInput } from "./orb-intensity";
 
-export type OrbInput = { rms: number; bands: number[]; state: string; pitch?: number };
+export type { OrbInput };
 
 const noise = `
 vec3 mod289(vec3 x){return x-floor(x*(1./289.))*289.;}
@@ -99,7 +100,8 @@ export function createOrb(canvas: HTMLCanvasElement, read: () => OrbInput) {
     const dt = clock.getDelta(); const inp = read();
     const voice = analyzeVoice(inp.bands, inp.pitch);
     const lerp = (c: number, n: number, f: number) => c + (n - c) * f;
-    s.amp = lerp(s.amp, inp.rms, 0.2);
+    const intensity = orbIntensity(inp);
+    s.amp = lerp(s.amp, intensity.amp, 0.2);
     s.low = lerp(s.low, voice.low, 0.2);
     s.high = lerp(s.high, voice.high, 0.2);
     s.tone = lerp(s.tone, inp.state === "listening" ? 1 : voice.tone, 0.08);

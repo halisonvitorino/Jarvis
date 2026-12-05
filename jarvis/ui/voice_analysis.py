@@ -59,3 +59,56 @@ def compute_bands(
         valor = float(np.mean(magnitudes[inicio:fim]))
         bands.append(min(1.0, valor * BAND_GAIN))
     return bands
+
+
+def envelope_from_wav(
+    wav_bytes: bytes,
+    frame_ms: int = 40,
+    n_bands: int = 8,
+) -> list[dict[str, object]]:
+    """Envelopes reais de um WAV: RMS e bandas por quadro (D-008).
+
+    Cada quadro vira um evento ``audio`` do orb. Sem áudio, a lista é vazia e
+    o cliente mantém a esfera em repouso.
+
+    Args:
+        wav_bytes: Conteúdo de um arquivo WAV.
+        frame_ms: Duração de cada quadro em milissegundos.
+        n_bands: Número de bandas por quadro.
+
+    Returns:
+        Lista de dicionários com ``rms`` e ``bands``.
+    """
+    import io
+    import wave
+
+    if not wav_bytes:
+        return []
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
+            channels = wav_file.getnchannels()
+            width = wav_file.getsampwidth()
+            rate = wav_file.getframerate()
+            frames = wav_file.readframes(wav_file.getnframes())
+    except (wave.Error, EOFError):
+        return []
+
+    if width != 2 or rate <= 0:
+        return []
+
+    samples = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+
+    frame_size = max(1, int(rate * frame_ms / 1000))
+    envelopes: list[dict[str, object]] = []
+    for start in range(0, samples.size, frame_size):
+        window = samples[start : start + frame_size]
+        envelopes.append(
+            {
+                "rms": compute_volume(window),
+                "bands": compute_bands(window, n_bands=n_bands, fft_size=64),
+            }
+        )
+    return envelopes
