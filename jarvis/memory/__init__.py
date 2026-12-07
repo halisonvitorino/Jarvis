@@ -73,6 +73,20 @@ class MemoryStore:
         self._write_json(self._profile_file, self._profiles)
         return dict(merged)
 
+    def remove_profile_field(self, profile_name: str, field: str) -> dict[str, Any]:
+        """Remove um campo do perfil persistido (B-01: correção/esquecimento)."""
+        profile_key = str(profile_name)
+        merged: dict[str, Any] = dict(self._profiles.get(profile_key, {}))
+        merged.pop(str(field), None)
+        self._profiles[profile_key] = merged
+        self._write_json(self._profile_file, self._profiles)
+        return dict(merged)
+
+    def forget_profile(self, profile_name: str) -> None:
+        """Apaga o perfil persistido inteiro de um usuário (B-01)."""
+        self._profiles.pop(str(profile_name), None)
+        self._write_json(self._profile_file, self._profiles)
+
     def get_profile(self, profile_name: str) -> dict[str, Any]:
         # Cópia profunda: mutar o retorno não pode alterar o estado em memória
         # (que seria persistido na próxima gravação).

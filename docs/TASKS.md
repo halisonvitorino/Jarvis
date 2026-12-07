@@ -1,5 +1,19 @@
 # TASKS
 
+# AUDITORIA CORRETIVA 02 - CONCLUÍDA (07/12/2026)
+
+As 21 tarefas do backlog (A-01 a Q-03) foram corrigidas e validadas.
+Relatório com status por tarefa, comandos e resultados em
+[`AUDITORIA_CORRETIVA_02.md`](AUDITORIA_CORRETIVA_02.md), seção 11.
+
+Validação final: 229 testes Python (`pytest -q`), 35 de frontend
+(`npx vitest run`, com `tsc --noEmit` e `npm run build` verdes) e 38 casos
+E2E em 6 specs. Pendências de validação (CI remoto, venv limpo, teste
+automatizado de shutdown e microfone real) estão na seção 11.4 daquele
+documento.
+
+---
+
 # PHASE 0 - FOUNDATION
 
 Objetivo:
@@ -184,7 +198,9 @@ Permitir interação por voz.
 Objetivo:
 Dar capacidade de enxergar o computador.
 
-Status: em implementação.
+Status: captura de tela e interpretação multimodal integradas e validadas
+(D-03 da auditoria corretiva 02). Itens abaixo sem marca continuam fora do
+escopo daquela rodada.
 
 ## Captura
 

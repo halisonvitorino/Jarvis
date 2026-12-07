@@ -23,6 +23,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.brain.session_manager import SessionLimitError
+from jarvis.core.logger import get_logger
 from jarvis.ui.middlewares import is_allowed_ws_origin
 from jarvis.ui.voice_analysis import compute_bands, compute_volume, envelope_from_wav
 from jarvis.ui.ws_protocol import (
@@ -39,15 +40,22 @@ AUDIO_FRAME_SECONDS = 0.03
 #: Bandas enviadas em cada quadro ``audio``.
 AUDIO_BANDS = 8
 
+logger = get_logger(__name__)
+
 
 def build_ws_router(
     conversation_manager: ConversationManager,
     executor: ThreadPoolExecutor,
     stt: SpeechToText | None = None,
     get_tts: Callable[[], Any] | None = None,
+    voice_executor: ThreadPoolExecutor | None = None,
+    get_wake_word: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
+    # STT e TTS usam o pool de voz para não competir com o chat (Q-03).
+    voice_worker = voice_executor or executor
+    wake_provider = get_wake_word or (lambda: None)
 
     @router.websocket("/ws/voice")
     async def websocket_voice(websocket: WebSocket):
@@ -114,8 +122,36 @@ def build_ws_router(
         await websocket.accept()
         await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
 
+        # A sessão é resolvida a cada mensagem: trocar de conversa no painel
+        # reusa a mesma conexão WebSocket com outro ``session_id``.
         session_id: str | None = None
         utterance = UtteranceBuffer()
+
+        def current_session(
+            message: dict[str, Any],
+        ) -> tuple[str | None, dict[str, Any] | None]:
+            """Sessão do turno pedido, com o erro estruturado quando falha.
+
+            O ``session_id`` enviado na mensagem manda; o valor guardado serve
+            de fallback para mensagens sem ``session_id`` na mesma conexão.
+            """
+            nonlocal session_id
+            requested = message.get("session_id")
+            if not requested and session_id is not None:
+                return session_id, None
+            try:
+                session_id = _resolve_session(conversation_manager, requested)
+            except KeyError:
+                # C-008: sessão inexistente vira erro estruturado e a conexão
+                # continua aberta para o cliente tentar outra.
+                return None, {
+                    "code": "session_not_found",
+                    "message": f"Sessão '{requested}' não encontrada.",
+                }
+            except SessionLimitError as exc:
+                # Limite de sessões: erro estruturado, sem derrubar o socket.
+                return None, {"code": "session_limit", "message": str(exc)}
+            return session_id, None
 
         try:
             while True:
@@ -174,41 +210,25 @@ def build_ws_router(
                         )
                         continue
                     wav_bytes = utterance.finish()
-                    if session_id is None:
-                        try:
-                            session_id = _resolve_session(
-                                conversation_manager, message.get("session_id")
-                            )
-                        except KeyError:
-                            await websocket.send_text(
-                                dumps(
-                                    "error",
-                                    code="session_not_found",
-                                    message=(
-                                        f"Sessão '{message.get('session_id')}' "
-                                        "não encontrada."
-                                    ),
-                                )
-                            )
-                            continue
-                        except SessionLimitError as exc:
-                            await websocket.send_text(
-                                dumps("error", code="session_limit", message=str(exc))
-                            )
-                            continue
+                    session_id, session_error = current_session(message)
+                    if session_error is not None:
+                        await websocket.send_text(dumps("error", **session_error))
+                        continue
                     text = await _transcribe(
-                        websocket, stt, executor, wav_bytes, utterance_rate(message)
+                        websocket, stt, voice_worker, wav_bytes, utterance_rate(message)
                     )
                     if text is None:
                         await websocket.send_text(dumps("state", value="idle"))
                         continue
-                    await websocket.send_text(
-                        dumps(
-                            "transcript",
-                            text=text,
-                            client_id=message.get("client_id"),
-                        )
-                    )
+                    # ``request_id`` só aparece quando o cliente enviou um,
+                    # para o envelope não ganhar chaves nulas (C-02).
+                    transcript_payload: dict[str, Any] = {
+                        "text": text,
+                        "client_id": message.get("client_id"),
+                    }
+                    if message.get("request_id"):
+                        transcript_payload["request_id"] = message["request_id"]
+                    await websocket.send_text(dumps("transcript", **transcript_payload))
                     if not text:
                         await websocket.send_text(dumps("state", value="idle"))
                         await websocket.send_text(dumps("audio", rms=0, bands=[]))
@@ -220,6 +240,8 @@ def build_ws_router(
                         tts_provider(),
                         session_id,
                         text,
+                        wake_word=wake_provider(),
+                        worker=voice_worker,
                     )
                     continue
 
@@ -244,40 +266,19 @@ def build_ws_router(
                     )
                     continue
 
-                if session_id is None:
-                    try:
-                        session_id = _resolve_session(
-                            conversation_manager, message.get("session_id")
-                        )
-                    except KeyError:
-                        # C-008: sessão inexistente vira erro estruturado e a
-                        # conexão continua aberta para o cliente tentar outra.
-                        await websocket.send_text(
-                            dumps(
-                                "error",
-                                code="session_not_found",
-                                message=(
-                                    f"Sessão '{message.get('session_id')}' "
-                                    "não encontrada."
-                                ),
-                            )
-                        )
-                        continue
-                    except SessionLimitError as exc:
-                        # Limite de sessões: erro estruturado, sem derrubar o
-                        # socket (antes virava exceção não tratada no handler).
-                        await websocket.send_text(
-                            dumps("error", code="session_limit", message=str(exc))
-                        )
-                        continue
+                session_id, session_error = current_session(message)
+                if session_error is not None:
+                    await websocket.send_text(dumps("error", **session_error))
+                    continue
 
                 client_id = message.get("client_id")
                 await websocket.send_text(
                     dumps("state", value="thinking", session_id=session_id)
                 )
-                await websocket.send_text(
-                    dumps("transcript", text=text, client_id=client_id)
-                )
+                transcript_payload = {"text": text, "client_id": client_id}
+                if message.get("request_id"):
+                    transcript_payload["request_id"] = message["request_id"]
+                await websocket.send_text(dumps("transcript", **transcript_payload))
                 await _run_turn(
                     websocket,
                     conversation_manager,
@@ -286,6 +287,8 @@ def build_ws_router(
                     session_id,
                     text,
                     thinking_sent=True,
+                    wake_word=wake_provider(),
+                    worker=voice_worker,
                 )
 
         except WebSocketDisconnect:
@@ -429,6 +432,8 @@ async def _run_turn(
     text: str,
     *,
     thinking_sent: bool = False,
+    wake_word: Any = None,
+    worker: ThreadPoolExecutor | None = None,
 ) -> None:
     """Executa o turno e envia a sequência de estados."""
     if session_id is None:
@@ -445,11 +450,13 @@ async def _run_turn(
             websocket, conversation_manager, executor, session_id, text
         )
     except Exception as exc:  # noqa: BLE001 - reportado ao cliente
+        # N4/D-04: o cliente recebe mensagem estável; o detalhe fica no log.
+        logger.warning("Falha no turno WebSocket (%s).", type(exc).__name__)
         await websocket.send_text(
             dumps(
                 "error",
                 code="provider_unavailable",
-                message=f"Erro: {exc}",
+                message="O provedor de IA está indisponível. Tente de novo.",
             )
         )
         await websocket.send_text(dumps("state", value="idle"))
@@ -460,7 +467,9 @@ async def _run_turn(
     await websocket.send_text(dumps("caption", text=response_text, final=True))
     await websocket.send_text(dumps("state", value="speaking"))
 
-    await _emit_speech_audio(websocket, executor, tts, response_text)
+    await _emit_speech_audio(
+        websocket, worker or executor, tts, response_text, wake_word=wake_word
+    )
 
     await websocket.send_text(dumps("state", value="idle"))
     await websocket.send_text(dumps("audio", rms=0, bands=[]))
@@ -471,10 +480,14 @@ async def _emit_speech_audio(
     executor: ThreadPoolExecutor,
     tts: Any,
     response_text: str,
+    *,
+    wake_word: Any = None,
 ) -> None:
     """Envia o envelope ``audio`` com os valores reais do WAV (D-008).
 
     Sem TTS ou sem áudio, nenhum valor é inventado: a esfera fica em repouso.
+    Enquanto o JARVIS fala, a Wake Word fica pausada para o próprio TTS não
+    ativar o detector (D-021).
     """
     if tts is None or not response_text.strip():
         return
@@ -484,19 +497,25 @@ async def _emit_speech_audio(
         return
 
     loop = asyncio.get_running_loop()
+    if wake_word is not None:
+        wake_word.set_assistant_speaking(True)
     try:
-        wav_bytes = await loop.run_in_executor(executor, synthesize, response_text)
-    except Exception as exc:  # noqa: BLE001 - voz é opcional
-        print(f"Erro TTS no WebSocket: {exc}")
-        return
+        try:
+            wav_bytes = await loop.run_in_executor(executor, synthesize, response_text)
+        except Exception as exc:  # noqa: BLE001 - voz é opcional
+            logger.warning("Falha no TTS do WebSocket (%s).", type(exc).__name__)
+            return
 
-    for frame in envelope_from_wav(wav_bytes, n_bands=AUDIO_BANDS):
-        rms = float(frame["rms"])  # type: ignore[arg-type]
-        bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
-        if not math.isfinite(rms) or rms <= 0:
-            continue
-        await websocket.send_text(dumps("audio", rms=rms, bands=bands))
-        await asyncio.sleep(AUDIO_FRAME_SECONDS)
+        for frame in envelope_from_wav(wav_bytes, n_bands=AUDIO_BANDS):
+            rms = float(frame["rms"])  # type: ignore[arg-type]
+            bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
+            if not math.isfinite(rms) or rms <= 0:
+                continue
+            await websocket.send_text(dumps("audio", rms=rms, bands=bands))
+            await asyncio.sleep(AUDIO_FRAME_SECONDS)
+    finally:
+        if wake_word is not None:
+            wake_word.set_assistant_speaking(False)
 
 
 async def _relay_stream(

@@ -20,6 +20,7 @@ from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
 from jarvis.core.retry import retry_with_backoff
 from jarvis.integrations.ai_client import (
+    AllProvidersUnavailableError,
     NonRetryableError,
     UnsupportedModalityError,
     VisionUnsupportedError,
@@ -35,6 +36,8 @@ from jarvis.memory.memory_manager import PROFILE_KEY
 logger = get_logger(__name__)
 MAX_CONTEXT_MESSAGES = 20
 MAX_COMPLETED_REQUESTS = 1000
+#: Teto de locks por sessão mantidos em memória (Q-03).
+MAX_SESSION_LOCKS = 512
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -119,9 +122,9 @@ class IdempotencyConflictError(RuntimeError):
 
 @dataclass(slots=True)
 class ConversationManager:
-    session_manager: SessionManager = field(default_factory=SessionManager)
+    session_manager: SessionManager | None = None
     settings: object = field(default_factory=get_settings)
-    memory_manager: MemoryManager = field(default_factory=MemoryManager)
+    memory_manager: MemoryManager | None = None
     registry: ProviderRegistry | None = None
     model_router: ModelRouter = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
@@ -135,23 +138,45 @@ class ConversationManager:
     _completed_requests_lock: Lock = field(default_factory=Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        """Monta o cérebro a partir do ``Settings`` recebido (C-01).
+
+        Dependências injetadas são preservadas; as ausentes são criadas com os
+        caminhos e timeouts desta configuração, nunca com valores globais.
+        """
+        settings = self.settings
+        if self.session_manager is None:
+            self.session_manager = SessionManager(database_path=settings.database_path)
+
         self.model_router = ModelRouter(
-            provider=self.settings.default_provider,
-            primary_model=self.settings.gemini_model,
-            nvidia_model=self.settings.nvidia_model,
-            omniroute_model=self.settings.omniroute_model,
+            provider=settings.default_provider,
+            primary_model=settings.gemini_model,
+            nvidia_model=settings.nvidia_model,
+            omniroute_model=settings.omniroute_model,
         )
-        registry = self.registry or build_default_registry(self.settings)
+        registry = self.registry or build_default_registry(settings)
         self.registry = registry
-        self.memory_manager = MemoryManager(session_manager=self.session_manager)
+
+        if self.memory_manager is None:
+            self.memory_manager = MemoryManager(
+                storage_dir=str(settings.memory_dir),
+                chroma_db_path=str(settings.chroma_path),
+                session_manager=self.session_manager,
+                min_relevance=settings.memory_min_relevance,
+                timeout=settings.memory_search_timeout_seconds,
+            )
 
         # O roteador aprende os modelos do registro: um provedor novo já resolve
         # modelo sem alterar o cérebro (B-004).
         for name in registry.names():
             self.model_router.register_model(name, registry.spec(name).model)
-        self.model_router.set_providers(
-            list(dict.fromkeys([self.settings.default_provider, *registry.names()]))
-        )
+
+        # B-03: a ordem vem de ``Settings.provider_order``; provedores do
+        # registro que não estão ali entram no fim.
+        order = [item for item in settings.provider_order if item in registry.names()]
+        for name in registry.names():
+            if name not in order:
+                order.append(name)
+        self.model_router.set_providers(order)
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         return self.session_manager.create_session(title)
@@ -173,8 +198,24 @@ class ConversationManager:
         return sorted(sessions, key=lambda session: session.updated_at, reverse=True)
 
     def _get_session_lock(self, session_id: str) -> RLock:
+        """Lock por sessão, com poda dos locks livres quando o mapa cresce (Q-03)."""
         with self._locks_guard:
-            return self._session_locks.setdefault(session_id, RLock())
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                if len(self._session_locks) >= MAX_SESSION_LOCKS:
+                    self._prune_locks()
+                lock = RLock()
+                self._session_locks[session_id] = lock
+            return lock
+
+    def _prune_locks(self) -> None:
+        """Remove locks que não estão em uso. Deve rodar com ``_locks_guard``."""
+        for key, lock in list(self._session_locks.items()):
+            if lock.acquire(blocking=False):
+                try:
+                    self._session_locks.pop(key, None)
+                finally:
+                    lock.release()
 
     # ------------------------------------------------------------------
     # Provedores (registro + fallback)
@@ -293,31 +334,76 @@ class ConversationManager:
                 logger.warning("Provedor %s falhou: %s", provider, exc)
                 continue
 
-        # Se chegou aqui, todos falharam
-        error_msg = "Todos os provedores de IA estao indisponíveis"
-        if last_error:
-            error_msg += f" (ultimo erro: {last_error})"
-        logger.exception(error_msg)
-        raise RuntimeError(error_msg)
+        # Se chegou aqui, todos falharam. B-05: erro de domínio -> HTTP 503.
+        logger.error(
+            "Todos os provedores de IA estão indisponíveis (%s).",
+            type(last_error).__name__ if last_error is not None else "sem provedor",
+        )
+        raise AllProvidersUnavailableError(
+            "Todos os provedores de IA estão indisponíveis."
+        ) from last_error
 
     # ------------------------------------------------------------------
     # Turno: prompt, geração e persistência
     # ------------------------------------------------------------------
     def _build_prompt(self, session_key: str, message: str) -> tuple[str, str]:
-        """Monta (prompt, system_prompt) com histórico e memórias relevantes."""
+        """Monta (prompt, system_prompt) com histórico, perfil e memórias.
+
+        Falha da memória vetorial não derruba o turno (A-04): o histórico
+        recente e o perfil continuam disponíveis, e o log guarda apenas o tipo
+        do erro — nunca a consulta (D-04).
+        """
         session = self.session_manager.get_session(session_key)
         history = [
             f"{item.role}: {item.content}"
             for item in session.messages[-(MAX_CONTEXT_MESSAGES - 1) :]
         ]
-        relevant_memories = self.memory_manager.semantic_search(
-            query=message, n_results=5, session_id=session_key
-        )
+        relevant_memories = self._semantic_memories(message, history)
         if relevant_memories:
             history.append("memórias relevantes: " + " | ".join(relevant_memories))
         prompt = self.prompt_builder.build_prompt(message, history)
-        system_prompt = self.prompt_builder.build_system_prompt()
+        system_prompt = self.prompt_builder.build_system_prompt(
+            profile=self._profile_context()
+        )
         return prompt, system_prompt
+
+    def _semantic_memories(self, message: str, history: list[str]) -> list[str]:
+        """Memórias relevantes de qualquer sessão do usuário (B-01).
+
+        Descarta memórias que já aparecem no histórico recente, para o modelo
+        não receber a mesma frase duas vezes, e respeita o limite de resultados
+        de ``Settings``.
+        """
+        limit = int(getattr(self.settings, "memory_max_results", 5))
+        try:
+            memories = self.memory_manager.semantic_search(
+                query=message, n_results=limit, session_id=None
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Busca semântica indisponível (%s); seguindo com histórico recente.",
+                type(exc).__name__,
+            )
+            return []
+
+        recent = "\n".join(history)
+        selected: list[str] = []
+        for memory in memories:
+            text = str(memory).strip()
+            if not text or text in recent or text in selected:
+                continue
+            selected.append(text)
+            if len(selected) >= limit:
+                break
+        return selected
+
+    def _profile_context(self) -> str:
+        """Resumo do perfil persistente que entra no prompt do sistema (B-01)."""
+        try:
+            return self.memory_manager.profile_context()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("Perfil do usuário indisponível (%s).", type(exc).__name__)
+            return ""
 
     def _finalize_turn(
         self,
@@ -504,10 +590,9 @@ class ConversationManager:
                 raise VisionUnsupportedError(
                     "Nenhum provedor de IA disponível aceita imagem."
                 )
-            raise RuntimeError(
-                f"Todos os provedores de IA falharam com a imagem (último erro: "
-                f"{last_error})"
-            )
+            raise AllProvidersUnavailableError(
+                "Todos os provedores de IA falharam com a imagem."
+            ) from last_error
 
     def chat_stream(
         self,
@@ -571,11 +656,13 @@ class ConversationManager:
                 )
 
             if used_provider is None:
-                error_msg = "Todos os provedores de IA estao indisponíveis"
-                if last_error:
-                    error_msg += f" (ultimo erro: {last_error})"
-                logger.error(error_msg)
-                raise RuntimeError(error_msg)
+                logger.error(
+                    "Todos os provedores de IA estão indisponíveis no streaming (%s).",
+                    type(last_error).__name__ if last_error is not None else "sem provedor",
+                )
+                raise AllProvidersUnavailableError(
+                    "Todos os provedores de IA estão indisponíveis."
+                ) from last_error
 
             result = self._finalize_turn(
                 session_id,

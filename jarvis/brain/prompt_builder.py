@@ -11,6 +11,8 @@ class PromptBuilder:
         "Responda de forma clara, curta e objetiva."
     )
 
+    profile_heading = "Perfil do usuário (memória de longo prazo):"
+
     @classmethod
     def build_prompt(cls, user_message: str, history: Iterable[str] = ()) -> str:
         messages = list(history)
@@ -19,5 +21,12 @@ class PromptBuilder:
         return "\n".join(messages)
 
     @classmethod
-    def build_system_prompt(cls) -> str:
-        return cls.system_prompt
+    def build_system_prompt(cls, profile: str | None = None) -> str:
+        """Instrução do sistema, com o perfil relevante quando existir (B-01).
+
+        O perfil é do usuário, não da sessão: ele entra em toda conversa para o
+        modelo não "esquecer" fatos entre sessões.
+        """
+        if not profile or not profile.strip():
+            return cls.system_prompt
+        return f"{cls.system_prompt}\n\n{cls.profile_heading}\n{profile.strip()}"

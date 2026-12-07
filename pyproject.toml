@@ -8,11 +8,15 @@ version = "0.1.0"
 description = "J.A.R.V.I.S - Just A Rather Very Intelligent System (assistente pessoal local para Windows)"
 readme = "README.md"
 requires-python = ">=3.12"
+# Fonte única das dependências Python (A-03). requirements.txt é só um
+# espelho para quem prefere instalar com pip -r (o CI usa requirements-dev.txt).
 dependencies = [
     "fastapi>=0.111,<1",
     "pydantic>=2.7,<3",
     "pydantic-settings>=2.3,<3",
     "uvicorn>=0.30,<1",
+    "chromadb>=1.0,<2",
+    "sentence-transformers>=2.5,<4",
 ]
 
 [project.optional-dependencies]
@@ -42,3 +46,7 @@ include = ["jarvis*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+filterwarnings = ["default"]
+# ``tests`` é pacote (N8) e o diretório também precisa estar no sys.path para
+# os imports planos de ``api_fixtures``/``voice_fakes`` usados pelos testes.
+pythonpath = [".", "tests"]

@@ -18,12 +18,21 @@ env/
 # Secrets / local configuration
 .env
 
-# Runtime data
+# Runtime data (bancos, memória vetorial, áudio e capturas nunca são versionados)
 data/
 logs/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+# Diretório criado por versões antigas do VectorStore com storage_dir=None (A-01)
+/None/
+# Capturas e gravações locais
+data/voice/recordings/
+screenshots/
+*.webm
 
 # IDE / OS
 .vscode/
@@ -49,3 +58,6 @@ jarvis/ui/tanstack/.wrangler/
 jarvis/ui/tanstack/dist/
 jarvis/ui/tanstack/*.log
 jarvis/ui/tanstack/bun.lock
+
+# Artefatos locais do agente (logs de execução e scripts temporários)
+.freebuff/

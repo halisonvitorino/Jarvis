@@ -12,6 +12,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from jarvis.brain.conversation_manager import IdempotencyConflictError
+from jarvis.integrations.ai_client import AllProvidersUnavailableError
 from jarvis.integrations.gemini_client import GeminiError
 from jarvis.ui.api import MAX_REQUEST_BODY_BYTES, create_app
 
@@ -66,12 +67,29 @@ def test_falha_de_provedor_da_503(make_client) -> None:
     assert "indisponível" in resposta.json()["detail"]
 
 
-def test_erro_de_configuracao_da_500(make_client) -> None:
+def test_erro_inesperado_da_500_sem_detalhe_interno(make_client) -> None:
+    """B-05: erro interno é 500 e não expõe o texto da exceção."""
     client = make_client(_app(_ManagerErroDeConfiguracao()))
     resposta = client.post("/api/chat", json=_payload())
 
     assert resposta.status_code == 500
-    assert "Erro de configuração" in resposta.json()["detail"]
+    assert resposta.json()["detail"] == "Erro interno ao processar a mensagem."
+    assert "sentence-transformers" not in resposta.text
+
+
+class _ManagerProvedoresEsgotados:
+    def chat(self, *args: Any, **kwargs: Any) -> dict[str, str]:
+        raise AllProvidersUnavailableError("todos caíram")
+
+
+def test_todos_os_provedores_indisponiveis_da_503(make_client) -> None:
+    """B-05: erro de domínio de indisponibilidade resulta em 503."""
+    client = make_client(_app(_ManagerProvedoresEsgotados()))
+    resposta = client.post("/api/chat", json=_payload())
+
+    assert resposta.status_code == 503
+    assert "indisponível" in resposta.json()["detail"]
+    assert "todos caíram" not in resposta.text
 
 
 def test_conflito_de_idempotencia_da_409(make_client) -> None:

@@ -26,7 +26,7 @@ class _FakeVectorStore:
     def add_items(self, ids, embeddings, metadatas, documents=None) -> None:
         return None
 
-    def search(self, query_embedding, n_results: int = 5, session_id=None) -> dict:
+    def search(self, query_embedding, n_results: int = 5, session_id=None, **kwargs) -> dict:
         return {"documents": [[]]}
 
 

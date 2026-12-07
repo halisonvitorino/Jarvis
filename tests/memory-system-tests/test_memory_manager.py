@@ -29,7 +29,7 @@ class _FakeVectorStore:
             {"ids": ids, "metadatas": metadatas, "documents": documents}
         )
 
-    def search(self, query_embedding, n_results: int = 5, session_id=None) -> dict:
+    def search(self, query_embedding, n_results: int = 5, session_id=None, **kwargs) -> dict:
         documents = [item["documents"][0] for item in self.items]
         return {"documents": [documents[:n_results]]}
 

@@ -64,11 +64,20 @@ class ProviderRegistry:
 
 
 def build_default_registry(settings: Any) -> ProviderRegistry:
-    """Registra os provedores conhecidos a partir das configurações do processo."""
+    """Registra os provedores conhecidos a partir das configurações recebidas.
+
+    Nenhum cliente lê configuração global: o timeout e as credenciais vêm do
+    ``Settings`` injetado (B-03/C-01).
+    """
+    timeout = float(getattr(settings, "request_timeout_seconds", 60.0))
     registry = ProviderRegistry()
     registry.register(
         "gemini",
-        GeminiClient(api_key=settings.gemini_api_key, model=settings.gemini_model),
+        GeminiClient(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            timeout=timeout,
+        ),
         error_type=GeminiError,
         model=settings.gemini_model,
     )
@@ -78,6 +87,7 @@ def build_default_registry(settings: Any) -> ProviderRegistry:
             api_key=settings.nvidia_api_key,
             base_url=settings.nvidia_base_url,
             model=settings.nvidia_model,
+            timeout=timeout,
         ),
         error_type=NvidiaError,
         model=settings.nvidia_model,
@@ -88,13 +98,18 @@ def build_default_registry(settings: Any) -> ProviderRegistry:
             base_url=settings.omniroute_base_url,
             api_key=settings.omniroute_api_key,
             model=settings.omniroute_model,
+            timeout=timeout,
         ),
         error_type=OmnirouteError,
         model=settings.omniroute_model,
     )
     registry.register(
         "ollama",
-        OllamaClient(base_url=settings.ollama_base_url, model=settings.ollama_model),
+        OllamaClient(
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_model,
+            timeout=timeout,
+        ),
         error_type=OllamaError,
         model=settings.ollama_model,
     )

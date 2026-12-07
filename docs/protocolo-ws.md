@@ -171,3 +171,36 @@ socket.
 O servidor aceita hoje apenas `v: 1` (`SUPPORTED_VERSIONS` em
 `ws_protocol.py`). Outro valor gera `error`/`unsupported_version`. A mensagem
 lista as versões aceitas (`v=1`). Para uma v2, acrescente o valor à lista.
+
+## 8. Correlação, captura e Wake Word
+
+O contrato HTTP completo está em [contrato-http.md](contrato-http.md).
+
+### Correlação de mensagens
+
+- `client_id` (cliente → servidor) identifica a mensagem otimista da UI e volta
+  no evento `transcript`, para deduplicação.
+- `request_id` é opcional. Quando enviado, volta no `transcript`; quando
+  ausente, o campo não aparece no envelope. O mesmo `request_id` reenviado com
+  a mesma mensagem devolve o turno concluído sem chamar o provedor de novo.
+
+### Reconexão
+
+A conversa é identificada por `session_id`, não pelo socket. Depois de uma
+queda, o cliente reconecta e reenvia `session_id`; o servidor continua a mesma
+sessão. Um turno interrompido antes de `state: idle` não é retomado sozinho:
+reenvie com o mesmo `request_id` (C-02).
+
+### Erros estáveis
+
+`provider_unavailable` traz mensagem fixa
+(`O provedor de IA está indisponível. Tente de novo.`). Detalhes e texto de
+terceiros ficam no log do servidor, nunca no envelope (N4/D-04).
+
+### Captura de tela e Wake Word
+
+- A interface pede confirmação, chama `POST /api/vision/capture` e envia a
+  imagem no turno seguinte de `/api/chat` (D-03). Nada é gravado em disco.
+- `GET /api/voice/wake-word` informa `available`/`listening`; o `POST`
+  correspondente liga e desliga a escuta (D-02). Durante o TTS o detector é
+  pausado (`set_assistant_speaking`) para o próprio áudio não disparar a palavra.

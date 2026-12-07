@@ -23,6 +23,38 @@ class VisionUnsupportedError(AIClientError):
     """Nenhum provedor disponível aceita imagem (D-007)."""
 
 
+class AllProvidersUnavailableError(AIClientError):
+    """Todos os provedores configurados falharam ou não estão disponíveis.
+
+    Erro de domínio (B-05): a API traduz este tipo em HTTP 503. Preserva as
+    causas individuais em ``__cause__`` para diagnóstico interno, sem enviar
+    o texto ao cliente.
+    """
+
+
+#: Códigos HTTP definitivos: repetir a chamada não muda o resultado.
+NON_RETRYABLE_STATUS = frozenset({400, 401, 403, 404, 405, 422})
+
+
+def is_non_retryable_status(status: int) -> bool:
+    """Verdadeiro para 4xx definitivos e para 429 (quota excedida).
+
+    Usado pelos clientes para transformar a resposta HTTP em
+    ``NonRetryableError``: assim o ``retry_with_backoff`` não repete uma
+    chamada condenada (B-03).
+    """
+    return status == 429 or status in NON_RETRYABLE_STATUS
+
+
+def describe_http_failure(provider: str, status: int) -> str:
+    """Mensagem estável de falha HTTP, sem corpo da resposta.
+
+    O corpo de erro de um provedor pode conter identificadores da conta ou
+    trechos do prompt; ele nunca é propagado (D-04).
+    """
+    return f"O provedor {provider} recusou a solicitação (HTTP {status})."
+
+
 def iter_sse_payloads(lines: Iterable[bytes | str]) -> Iterator[dict[str, Any]]:
     """Converte as linhas de um stream SSE em objetos JSON já decodificados.
 

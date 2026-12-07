@@ -13,6 +13,8 @@ Princípios ASD-STE100:
 
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Optional, Tuple, Dict, Any
 
 logger = logging.getLogger(__name__)
@@ -41,9 +43,20 @@ class ScreenCapture:
         """Lazy import mss to avoid heavy import at startup."""
         if self._mss is None:
             import mss
+            import mss.tools  # noqa: F401 - usado em ``mss.tools.to_png``
 
             self._mss = mss
         return self._mss
+
+    @contextmanager
+    def _capturador(self) -> Iterator[Any]:
+        """Instância de captura do mss.
+
+        ``grab`` e ``monitors`` existem na instância devolvida por ``mss.mss()``,
+        não no módulo ``mss``.
+        """
+        with self.mss.mss() as sct:
+            yield sct
 
     def capture_full(self) -> bytes:
         """Capture the full screen (all monitors combined).
@@ -55,14 +68,13 @@ class ScreenCapture:
             ScreenshotError: If capture fails.
         """
         try:
-            screenshot = self.mss.grab(self._get_monitor())
-            import mss.tools
-
-            # Convert to PNG bytes
-            png_bytes = mss.tools.to_png(
-                screenshot.rgb,
-                screenshot.size,
-            )
+            with self._capturador() as sct:
+                screenshot = sct.grab(self._get_monitor(sct))
+                # Convert to PNG bytes
+                png_bytes = self.mss.tools.to_png(
+                    screenshot.rgb,
+                    screenshot.size,
+                )
             logger.debug("Full screen capture successful: %dx%d", *screenshot.size)
             return png_bytes
         except Exception as exc:
@@ -84,13 +96,12 @@ class ScreenCapture:
         """
         idx = monitor_index if monitor_index is not None else self.monitor_index
         try:
-            screenshot = self.mss.grab(self.mss.monitors[idx])
-            import mss.tools
-
-            png_bytes = mss.tools.to_png(
-                screenshot.rgb,
-                screenshot.size,
-            )
+            with self._capturador() as sct:
+                screenshot = sct.grab(sct.monitors[idx])
+                png_bytes = self.mss.tools.to_png(
+                    screenshot.rgb,
+                    screenshot.size,
+                )
             logger.debug("Monitor %d capture successful: %dx%d", idx, *screenshot.size)
             return png_bytes
         except Exception as exc:
@@ -117,13 +128,12 @@ class ScreenCapture:
         try:
             # mss monitor format: {left, top, width, height}
             monitor = {"left": x, "top": y, "width": width, "height": height}
-            screenshot = self.mss.grab(monitor)
-            import mss.tools
-
-            png_bytes = mss.tools.to_png(
-                screenshot.rgb,
-                screenshot.size,
-            )
+            with self._capturador() as sct:
+                screenshot = sct.grab(monitor)
+                png_bytes = self.mss.tools.to_png(
+                    screenshot.rgb,
+                    screenshot.size,
+                )
             logger.debug("Region capture [%d,%d,%d,%d] successful: %dx%d",
                         x, y, width, height, *screenshot.size)
             return png_bytes
@@ -131,9 +141,9 @@ class ScreenCapture:
             logger.error("Failed to capture region [%d,%d,%d,%d]: %s", x, y, width, height, exc)
             raise ScreenshotError(f"Falha ao capturar região [{x},{y},{width},{height}]: {exc}") from exc
 
-    def _get_monitor(self) -> Dict[str, int]:
+    def _get_monitor(self, sct: Any) -> Dict[str, int]:
         """Get the monitor dictionary for the configured monitor index."""
-        monitors = self.mss.monitors
+        monitors = sct.monitors
         if self.monitor_index < len(monitors):
             return monitors[self.monitor_index]
         # Fall back to primary monitor (index 1)
@@ -153,8 +163,6 @@ class ScreenCapture:
         Raises:
             ScreenshotError: If capture or save fails.
         """
-        import mss.tools
-
         try:
             png_bytes = self.capture_monitor(monitor_index)
             with open(filepath, "wb") as f:

@@ -25,13 +25,46 @@ def test_aceita_provedor_com_sua_chave(provider):
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
-def test_rejeita_provedor_sem_chave(provider):
+def test_rejeita_provedor_sem_chave_em_producao(provider):
+    """Em produção, falta de chave do provedor padrão é erro de configuração."""
     with pytest.raises(ConfigurationError, match=f"JARVIS_{provider.upper()}_API_KEY"):
         load_settings(
             _env_file=None,
+            environment="prod",
             default_provider=provider,
             **{f"{provider}_api_key": "   "},
         )
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_dev_sem_chave_inicia_e_provedor_fica_indisponivel(provider):
+    """Em dev (e no CI) a app inicia sem chave; o provedor é ignorado (B-03)."""
+    settings = load_settings(
+        _env_file=None,
+        default_provider=provider,
+        **{f"{provider}_api_key": ""},
+    )
+
+    assert settings.default_provider == provider
+
+
+def test_provider_order_configuravel_por_env(monkeypatch):
+    """A ordem de fallback vem de ``Settings`` (B-03)."""
+    settings = load_settings(
+        _env_file=None,
+        gemini_api_key="k",
+        omniroute_api_key="k",
+        provider_order="gemini,omniroute",
+    )
+
+    assert settings.provider_order[:2] == ["gemini", "omniroute"]
+    # Provedores conhecidos omitidos entram no fim, sem sumir do registro.
+    assert set(settings.provider_order) == {"gemini", "nvidia", "omniroute", "ollama"}
+
+
+def test_provider_order_rejeita_provedor_desconhecido():
+    with pytest.raises(ConfigurationError, match="desconhecido"):
+        load_settings(_env_file=None, gemini_api_key="k", provider_order="gemini,inexistente")
 
 
 def test_rejeita_provedor_invalido():

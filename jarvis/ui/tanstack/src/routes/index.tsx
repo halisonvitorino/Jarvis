@@ -118,6 +118,11 @@ function Index() {
   const [error, setError] = useState("");
   const [sim, setSim] = useState(false);
   const [sound, setSound] = useState(true);
+  // D-03: captura de tela com consentimento explícito antes de qualquer envio.
+  const [shot, setShot] = useState<{ image: string; label: string } | null>(null);
+  const [shotBusy, setShotBusy] = useState(false);
+  // D-02: Wake Word controlada pela interface, não só pela configuração.
+  const [wake, setWake] = useState<"off" | "on" | "unavailable">("off");
   const [mic, setMic] = useState<"off" | "on" | "unsupported">("off");
   const simSpeak = useRef(0);
   const recRef = useRef<RecognitionLike | null>(null);
@@ -374,6 +379,48 @@ function Index() {
     simSpeak.current = performance.now() + 1500 + p.length * 60;
   };
 
+  /**
+   * Pede a captura ao backend depois da confirmação do usuário (D-03).
+   *
+   * A imagem não fica guardada em disco: o servidor devolve o PNG em base64 e
+   * o navegador só o mantém em memória até a próxima pergunta.
+   */
+  async function captureScreen() {
+    if (shotBusy) return;
+    const confirmed = window.confirm(
+      "Capturar a tela agora? A imagem será enviada ao provedor de IA para análise.",
+    );
+    if (!confirmed) return;
+    setShotBusy(true);
+    setError("");
+    try {
+      const data = await apiPost<{ image: string; width: number; height: number }>(
+        "/api/vision/capture",
+        { monitor: 1, confirm: true },
+      );
+      setShot({ image: data.image, label: `${data.width}×${data.height}` });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível capturar a tela.");
+    } finally {
+      setShotBusy(false);
+    }
+  }
+
+  /** Liga/desliga a escuta da Wake Word no servidor (D-02). */
+  async function toggleWake() {
+    const next = wake !== "on";
+    try {
+      await apiPost("/api/voice/wake-word", { enabled: next });
+      setWake(next ? "on" : "off");
+      setError("");
+    } catch {
+      setWake("unavailable");
+      setError(
+        "A Wake Word não está disponível neste servidor. Ligue com JARVIS_WAKE_WORD_ENABLED=true.",
+      );
+    }
+  }
+
   const send = async (raw?: string) => {
     const t = (raw ?? text).trim();
     if (!t) return;
@@ -385,6 +432,27 @@ function Index() {
     if (sim) {
       setSt("thinking");
       setTimeout(() => speak(), 900);
+    } else if (shot) {
+      // Com imagem pendente, o turno vai por HTTP: o WebSocket é só texto.
+      setSt("thinking");
+      try {
+        const res = await apiPost<{ response: string }>("/api/chat", {
+          session_id: activeId,
+          message: t,
+          request_id: clientId,
+          image: shot.image,
+          image_mime: "image/png",
+        });
+        setShot(null);
+        addMsg("jarvis", res.response);
+        setCaption(res.response);
+        say(res.response);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Falha ao analisar a imagem.");
+        setText(t);
+      } finally {
+        setSt("idle");
+      }
     } else if (wsRef.current?.readyState === WebSocket.OPEN) {
       setSt("thinking");
       wsRef.current.send(
@@ -669,8 +737,8 @@ function Index() {
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && send()}
-              placeholder="Fale com o JARVIS…"
+              onKeyDown={(e) => e.key === "Enter" && void send()}
+              placeholder={shot ? "O que devo analisar nesta captura?" : "Fale com o JARVIS…"}
               className="flex-1 rounded-md border border-input bg-background/60 px-4 py-3 text-sm outline-none focus:border-primary"
             />
             <button
@@ -733,6 +801,30 @@ function Index() {
                   className={`rounded-md border px-3 py-1.5 ${mic === "on" ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}
                 >
                   {mic === "on" ? "◉ OUVINDO…" : mic === "unsupported" ? "MIC INDISPONÍVEL" : "🎤 FALAR"}
+                </button>
+                <button
+                  onClick={() => void captureScreen()}
+                  aria-pressed={shot !== null}
+                  disabled={shotBusy}
+                  className={`rounded-md border px-3 py-1.5 ${shot ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}
+                >
+                  {shotBusy ? "CAPTURANDO…" : shot ? `📷 TELA ${shot.label}` : "📷 ANALISAR TELA"}
+                </button>
+                {shot && (
+                  <button
+                    onClick={() => setShot(null)}
+                    aria-label="Descartar captura de tela"
+                    className="rounded-md border border-border px-2 py-1.5 hover:bg-secondary"
+                  >
+                    ×
+                  </button>
+                )}
+                <button
+                  onClick={() => void toggleWake()}
+                  aria-pressed={wake === "on"}
+                  className={`rounded-md border px-3 py-1.5 ${wake === "on" ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}
+                >
+                  {wake === "on" ? "WAKE WORD: LIGADA" : wake === "unavailable" ? "WAKE WORD INDISPONÍVEL" : "WAKE WORD: DESLIGADA"}
                 </button>
                 <button
                   onClick={() => {

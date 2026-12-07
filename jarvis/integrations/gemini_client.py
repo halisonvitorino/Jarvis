@@ -13,6 +13,8 @@ from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
     NonRetryableError,
+    describe_http_failure,
+    is_non_retryable_status,
     iter_sse_payloads,
 )
 
@@ -27,11 +29,18 @@ class GeminiError(AIClientError):
 class GeminiClient(AIClient):
     """Cliente para interagir com o Google Generative AI API."""
 
-    def __init__(self, api_key: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout: float = 60.0,
+    ) -> None:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         # Modelos compatíveis com a API v1beta
         self.model = model or "gemini-pro"
         self.base_url = "https://generativelanguage.googleapis.com/v1beta"
+        #: Prazo de cada requisição, configurável por ``Settings`` (B-03).
+        self.timeout = float(timeout)
 
     def generate(
         self,
@@ -83,7 +92,7 @@ class GeminiClient(AIClient):
                 method="POST",
             )
 
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise GeminiError(
@@ -169,7 +178,7 @@ class GeminiClient(AIClient):
         )
 
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise GeminiError(
@@ -258,7 +267,7 @@ class GeminiClient(AIClient):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
                 for chunk in iter_sse_payloads(response):
                     delta = self._stream_delta(chunk)
                     if delta:
@@ -270,15 +279,16 @@ class GeminiClient(AIClient):
 
     @staticmethod
     def _raise_http_error(exc: urllib.error.HTTPError) -> None:
-        """Mapeia o erro HTTP do Gemini (429 não deve sofrer retry)."""
-        error_body = exc.read().decode("utf-8")[:200]
-        if exc.code == 429:
+        """Classifica o erro HTTP do Gemini (B-03).
+
+        429 e 4xx definitivos viram ``NonRetryableError``: repetir não muda o
+        resultado. O corpo da resposta não é propagado (D-04).
+        """
+        if is_non_retryable_status(exc.code):
             raise NonRetryableError(
-                f"Quota do Gemini excedida (HTTP 429): {error_body}"
+                f"Gemini recusou a solicitação (HTTP {exc.code})."
             ) from exc
-        raise GeminiError(
-            f"A solicitação ao Gemini falhou (HTTP {exc.code}): {error_body}"
-        ) from exc
+        raise GeminiError(describe_http_failure("Gemini", exc.code)) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Gemini está configurada."""

@@ -11,6 +11,9 @@ from jarvis.core.config import PROJECT_ROOT
 from jarvis.database.connection import open_connection
 
 MAX_SESSIONS = 50
+#: Sessões mantidas na RAM. É um cache de leitura, não um limite de histórico:
+#: sessões fora do cache continuam no SQLite e são carregadas sob demanda (A-05).
+MAX_RESIDENT_SESSIONS = 50
 # [legacy] O contexto enviado ao modelo já é limitado por ``MAX_CONTEXT_MESSAGES``
 # no ConversationManager. O banco é append-only: este limite NÃO trunca mais nada.
 MAX_MESSAGES_PER_SESSION = 20
@@ -43,6 +46,10 @@ class SessionManager:
         self.database_path = database_path or PROJECT_ROOT / "data" / "jarvis.db"
         self._sessions: dict[str, ChatSession] = {}
         self._sessions_lock = Lock()
+        #: Sessões novas criadas nesta execução. O limite de ``MAX_SESSIONS``
+        #: conta isto, não o histórico persistido (A-05): um banco com mais
+        #: sessões que o cache não impede criar novas conversas.
+        self._created_this_run = 0
         self._init_database()
 
     def _init_database(self) -> None:
@@ -91,11 +98,18 @@ class SessionManager:
             )
             conn.commit()
 
-    def _load_sessions_from_db(self) -> None:
-        """Carrega todas as sessões do banco para a memória RAM."""
+    def _load_sessions_from_db(self, limit: int = MAX_RESIDENT_SESSIONS) -> None:
+        """Carrega as sessões mais recentes para o cache de RAM (A-05).
+
+        Carregar o banco inteiro na inicialização custava memória e travava a
+        criação de sessões. O excedente fica no SQLite e é lido sob demanda
+        por ``get_session``.
+        """
         with open_connection(self.database_path) as conn:
             rows = conn.execute(
-                "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC"
+                "SELECT id, title, created_at, updated_at FROM sessions "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (max(1, int(limit)),),
             ).fetchall()
             for row in rows:
                 session_id = row[0]
@@ -154,14 +168,33 @@ class SessionManager:
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         with self._sessions_lock:
-            # MAX_SESSIONS limita as sessões abertas nesta execução, não o
-            # histórico persistido (o banco guarda conversas antigas de propósito).
-            if len(self._sessions) >= MAX_SESSIONS:
+            # MAX_SESSIONS limita quantas sessões novas esta execução cria, não o
+            # histórico persistido: o banco guarda conversas antigas de propósito
+            # e um banco cheio não pode bloquear novas conversas (A-05).
+            if self._created_this_run >= MAX_SESSIONS:
                 raise SessionLimitError("Limite de conversas atingido. Reinicie o serviço local.")
             session = ChatSession(id=str(uuid4()), title=title)
             self._sessions[session.id] = session
+            self._created_this_run += 1
+            self._trim_cache()
             self._save_session(session)
             return session
+
+    def _trim_cache(self) -> None:
+        """Descarta do cache as sessões menos recentes, sem tocar no SQLite."""
+        if len(self._sessions) <= MAX_RESIDENT_SESSIONS:
+            return
+        ordered = sorted(
+            self._sessions.values(), key=lambda item: item.updated_at, reverse=True
+        )
+        for stale in ordered[MAX_RESIDENT_SESSIONS:]:
+            self._sessions.pop(stale.id, None)
+
+    def count_persisted_sessions(self) -> int:
+        """Número de sessões no banco (A-05)."""
+        with open_connection(self.database_path) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()
+            return int(row[0]) if row else 0
 
     def get_session(self, session_id: str) -> ChatSession:
         session = self._sessions.get(session_id)

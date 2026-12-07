@@ -10,6 +10,11 @@ Princípios ASD-STE100:
 - Testável: métodos puros com entradas/saídas explícitas
 - Logado: todas as operações críticas têm logging
 - Substituível: pode ser trocado por implementação mais avançada sem alterar ConversationManager
+
+Contratos importantes:
+- O histórico é do SQLite (``SessionManager``); o vetor é índice derivado.
+- O armazenamento vetorial é injetável e criado sob demanda (N1/N2).
+- Nenhum texto de conversa vai para o log (D-04).
 """
 
 from __future__ import annotations
@@ -17,13 +22,12 @@ from __future__ import annotations
 import logging
 import time
 from threading import Lock
-from typing import Any, Optional, List
+from typing import Any, List, Optional
 from uuid import uuid4
 
-from jarvis.memory import MemoryStore
-from jarvis.core.config import PROJECT_ROOT
 from jarvis.core.config import get_settings
-from jarvis.memory.vector_store import vector_store
+from jarvis.memory import MemoryStore
+from jarvis.memory.vector_store import MemorySearchTimeout, MemoryStoreError, VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,11 @@ logger = logging.getLogger(__name__)
 # gravar por ``session_id`` fazia cada sessão nova "esquecer" o nome (A-008) e
 # desfazia a consolidação feita por ``scripts/reconcile_memory.py``.
 PROFILE_KEY = "default"
+
+#: Campos do perfil que entram no contexto do modelo, em ordem de prioridade.
+PROFILE_CONTEXT_FIELDS = ("nome", "preferencias")
+#: Limite de caracteres do bloco de perfil enviado ao modelo (B-01).
+PROFILE_CONTEXT_MAX_CHARS = 600
 
 # Embedding model loaded lazily to avoid heavy import at startup.
 # The import of ``sentence_transformers`` takes about 25 s on Windows. The lock
@@ -84,7 +93,7 @@ def warm_up_embeddings() -> bool:
     try:
         _load_embedding_model()
     except Exception as exc:  # pylint: disable=broad-except
-        logger.warning("Embedding warm-up failed: %s", exc)
+        logger.warning("Embedding warm-up failed: %s", type(exc).__name__)
         return False
 
     logger.info("Embedding warm-up finished in %.1f s", time.perf_counter() - start)
@@ -99,19 +108,54 @@ class MemoryManager:
         storage_dir: Optional[str] = None,
         chroma_db_path: Optional[str] = None,
         session_manager: Any = None,
+        vector_store: Optional[VectorStore] = None,
+        *,
+        user_id: str = PROFILE_KEY,
+        min_relevance: Optional[float] = None,
+        timeout: Optional[float] = None,
     ) -> None:
         self.memory = MemoryStore(storage_dir)
-        # Usa o singleton VectorStore para evitar múltiplas instâncias ChromaDB
-        self.vs = vector_store
-        # Fonte de verdade do histórico (A-006): SQLite via SessionManager.
-        # Injetado pelo ConversationManager; sem ele, o histórico é vazio.
+        # Injeção explícita: o caminho vem da configuração do app (C-01/N1).
+        self.chroma_db_path = chroma_db_path
+        self._vector_store = vector_store
         self.session_manager = session_manager
+        self.user_id = str(user_id)
+        self.min_relevance = min_relevance
+        self.timeout = timeout
         logger.info(
-            "MemoryManager initialized with storage at %s and shared VectorStore at %s",
+            "MemoryManager initialized with storage at %s (vector store %s)",
             self.memory.storage_dir,
-            vector_store.storage_dir,
+            "injetado" if vector_store is not None else "sob demanda",
         )
 
+    # ------------------------------------------------------------------
+    # Armazenamento vetorial
+    # ------------------------------------------------------------------
+    @property
+    def vs(self) -> VectorStore:
+        """VectorStore do gerenciador, criado na primeira leitura (N2).
+
+        Raises:
+            MemoryStoreError: Se o ChromaDB não puder ser inicializado.
+        """
+        if self._vector_store is None:
+            path = self.chroma_db_path or str(get_settings().chroma_path)
+            try:
+                self._vector_store = VectorStore(storage_dir=path)
+            except Exception as exc:  # pylint: disable=broad-except
+                raise MemoryStoreError(
+                    f"Falha ao abrir o armazenamento vetorial ({type(exc).__name__})."
+                ) from exc
+        return self._vector_store
+
+    @vs.setter
+    def vs(self, value: VectorStore) -> None:
+        """Permite substituir o armazenamento (testes e implementações novas)."""
+        self._vector_store = value
+
+    # ------------------------------------------------------------------
+    # Histórico (SQLite)
+    # ------------------------------------------------------------------
     def update_session_memory(self, session_id: str, role: str, content: str) -> dict[str, str]:
         """[legacy] Indexa uma mensagem no vetor.
 
@@ -141,7 +185,13 @@ class MemoryManager:
             self.vs.add_items(
                 ids=[str(uuid4())],
                 embeddings=[embedding],
-                metadatas=[{"session_id": str(session_id), "role": role}],
+                metadatas=[
+                    {
+                        "session_id": str(session_id),
+                        "role": role,
+                        "user_id": self.user_id,
+                    }
+                ],
                 documents=[content],
             )
             logger.debug("Message indexed for session %s", session_id)
@@ -149,7 +199,7 @@ class MemoryManager:
             logger.warning(
                 "Falha ao indexar mensagem da sessão %s (histórico segue no SQLite): %s",
                 session_id,
-                exc,
+                type(exc).__name__,
             )
         return entry
 
@@ -176,45 +226,9 @@ class MemoryManager:
             logger.debug("Recalled %d messages for session %s", len(contents), session_id)
             return contents
         except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to recall memory for session %s: %s", session_id, exc)
-            raise
-
-    def save_user_profile(
-        self, profile_name: str = PROFILE_KEY, payload: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        """Persist user profile data under the single long-term profile.
-
-        Args:
-            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
-            payload: Dictionary of profile attributes
-
-        Returns:
-            Merged profile dictionary
-        """
-        payload = payload or {}
-        try:
-            profile = self.memory.save_profile(profile_name, payload)
-            logger.info("User profile '%s' saved with %d keys", profile_name, len(payload))
-            return profile
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to save user profile '%s': %s", profile_name, exc)
-            raise
-
-    def get_user_profile(self, profile_name: str = PROFILE_KEY) -> dict[str, Any]:
-        """Retrieve the long-term user profile.
-
-        Args:
-            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
-
-        Returns:
-            Profile dictionary (empty if not found)
-        """
-        try:
-            profile = self.memory.get_profile(profile_name)
-            logger.debug("Retrieved profile '%s' with %d keys", profile_name, len(profile))
-            return profile
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to retrieve user profile '%s': %s", profile_name, exc)
+            logger.error(
+                "Failed to recall memory for session %s: %s", session_id, type(exc).__name__
+            )
             raise
 
     def search_history(self, session_id: str, query: str) -> list[str]:
@@ -236,10 +250,14 @@ class MemoryManager:
                 for message in self._history(session_id)
                 if query_lower in str(message.content).lower()
             ]
-            logger.debug("Found %d matches for query '%s' in session %s", len(results), query, session_id)
+            logger.debug(
+                "Found %d history matches in session %s", len(results), session_id
+            )
             return results
         except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to search history for session %s: %s", session_id, exc)
+            logger.error(
+                "Failed to search history for session %s: %s", session_id, type(exc).__name__
+            )
             raise
 
     def get_all_context(self, session_id: str) -> str:
@@ -256,41 +274,174 @@ class MemoryManager:
                 f"{message.role}: {message.content}"
                 for message in self._history(session_id)
             )
-            logger.debug("Generated context summary for session %s (length %d chars)", session_id, len(summary))
+            logger.debug("Generated context summary for session %s", session_id)
             return summary
         except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Failed to get context for session %s: %s", session_id, exc)
+            logger.error(
+                "Failed to get context for session %s: %s", session_id, type(exc).__name__
+            )
             raise
 
+    # ------------------------------------------------------------------
+    # Perfil de longo prazo
+    # ------------------------------------------------------------------
+    def save_user_profile(
+        self, profile_name: str = PROFILE_KEY, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Persist user profile data under the single long-term profile.
+
+        Args:
+            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
+            payload: Dictionary of profile attributes
+
+        Returns:
+            Merged profile dictionary
+        """
+        payload = payload or {}
+        try:
+            profile = self.memory.save_profile(profile_name, payload)
+            logger.info("User profile '%s' saved with %d keys", profile_name, len(payload))
+            return profile
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error(
+                "Failed to save user profile '%s': %s", profile_name, type(exc).__name__
+            )
+            raise
+
+    def get_user_profile(self, profile_name: str = PROFILE_KEY) -> dict[str, Any]:
+        """Retrieve the long-term user profile.
+
+        Args:
+            profile_name: Identifier for the profile (defaults to ``PROFILE_KEY``)
+
+        Returns:
+            Profile dictionary (empty if not found)
+        """
+        try:
+            profile = self.memory.get_profile(profile_name)
+            logger.debug("Retrieved profile '%s' with %d keys", profile_name, len(profile))
+            return profile
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error(
+                "Failed to retrieve user profile '%s': %s", profile_name, type(exc).__name__
+            )
+            raise
+
+    def forget_profile_field(
+        self, field: str, profile_name: str = PROFILE_KEY
+    ) -> dict[str, Any]:
+        """Remove um campo do perfil para o usuário corrigir o que foi aprendido.
+
+        Args:
+            field: Campo a remover (ex.: ``nome``, ``preferencias``).
+            profile_name: Identificador do perfil.
+
+        Returns:
+            Perfil resultante.
+        """
+        profile = self.memory.remove_profile_field(profile_name, field)
+        logger.info("Profile field '%s' removed from '%s'", field, profile_name)
+        return profile
+
+    def forget_all_memories(self) -> int:
+        """Apaga o índice vetorial do usuário e devolve quantos itens existiam.
+
+        O histórico do SQLite não é apagado: ele pertence ao ``SessionManager``
+        e só é removido por uma ação explícita da sessão.
+        """
+        try:
+            items = self.vs
+            existing = items.get_all_items() if hasattr(items, "get_all_items") else {}
+            total = len((existing.get("ids") or []))
+            delete = getattr(items, "delete_items", None)
+            if delete is not None:
+                delete(where={"user_id": self.user_id})
+            return total
+        except MemoryStoreError:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                f"Falha ao apagar a memória vetorial ({type(exc).__name__})."
+            ) from exc
+
+    def profile_context(self, max_chars: int = PROFILE_CONTEXT_MAX_CHARS) -> str:
+        """Resumo curto do perfil para entrar no contexto do modelo (B-01).
+
+        Só os campos conhecidos entram. O texto é cortado em ``max_chars`` para
+        não consumir o orçamento de contexto.
+        """
+        try:
+            profile = self.get_user_profile(self.user_id)
+        except Exception:  # pylint: disable=broad-except
+            return ""
+
+        parts: list[str] = []
+        for field in PROFILE_CONTEXT_FIELDS:
+            value = profile.get(field)
+            if not value:
+                continue
+            if isinstance(value, list):
+                text = ", ".join(str(item) for item in value if item)
+            else:
+                text = str(value)
+            if text:
+                parts.append(f"{field}: {text}")
+
+        if not parts:
+            return ""
+        return "; ".join(parts)[:max_chars]
+
+    # ------------------------------------------------------------------
+    # Busca semântica
+    # ------------------------------------------------------------------
     def semantic_search(
-        self, query: str, n_results: int = 5, session_id: Optional[str] = None
+        self,
+        query: str,
+        n_results: int = 5,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
     ) -> List[str]:
         """Search memory for semantically similar items.
 
         Uses ChromaDB vector store with real embeddings to find items matching
         the query concept. Returns the actual content of matching memories.
 
+        Sem ``session_id`` a busca alcança todas as sessões do mesmo usuário
+        (B-01); ``user_id`` mantém o isolamento entre usuários.
+
         Args:
             query: Search query text
             n_results: Number of results to return (default: 5)
             session_id: Optional session ID to isolate memory search per session
+            user_id: Optional user ID to isolate memory search per user
 
         Returns:
             List of matching message contents sorted by relevance
+
+        Raises:
+            MemoryStoreError: Falha de embedding, timeout ou ChromaDB.
         """
         try:
             embedding = self._create_embedding(query)
-            results = self.vs.search(embedding, n_results=n_results, session_id=session_id)
-            # Return document contents, not just IDs
-            documents = results.get("documents", [[]]) or [[]]
-            matches: List[str] = [doc for doc in documents[0] if doc] if documents else []
-            logger.info(
-                "Semantic search for '%s' returned %d results", query, len(matches)
+            results = self.vs.search(
+                embedding,
+                n_results=n_results,
+                session_id=session_id,
+                user_id=user_id or self.user_id,
+                min_relevance=self.min_relevance,
+                timeout=self.timeout,
             )
-            return matches
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.error("Semantic search failed for query '%s': %s", query, exc)
+        except (MemoryStoreError, MemorySearchTimeout):
             raise
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                f"Falha na busca semântica ({type(exc).__name__})."
+            ) from exc
+
+        documents = results.get("documents") or [[]]
+        matches: List[str] = [doc for doc in documents[0] if doc] if documents else []
+        logger.debug("Semantic search returned %d results", len(matches))
+        return matches
 
     def _create_embedding(self, text: str) -> List[float]:
         """Create a real embedding from text using sentence-transformers.

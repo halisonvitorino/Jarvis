@@ -7,7 +7,34 @@ Leia junto com PRD.md, PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES
 
 # Fase atual
 
-PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa por voz, testes).
+PHASE 4 - VISION SYSTEM: captura de tela e interpretação multimodal integradas e validadas.
+Auditoria corretiva 02 encerrada em 07/12/2026 (ver seção própria e
+`docs/AUDITORIA_CORRETIVA_02.md`).
+
+---
+
+# Auditoria corretiva 02 - encerrada (07/12/2026)
+
+Backlog completo (A-01 a Q-03) corrigido e validado. Relatório detalhado,
+com status por tarefa e comandos executados, em
+[`docs/AUDITORIA_CORRETIVA_02.md`](AUDITORIA_CORRETIVA_02.md), seção 11.
+
+Validação final desta data:
+
+- `python -m pytest -q` - **229 passed**, exit 0 (34,10 s)
+- `npx tsc --noEmit` - exit 0
+- `npx vitest run` - **35 passed** (5 arquivos), exit 0
+- `npm run build` - exit 0
+- `POST /api/vision/capture` - **200**, PNG 1366x768
+
+Isolamento de dados dos testes: `tests/api_fixtures.py` usa `data/e2e/`
+(`JARVIS_E2E_DATA`/`JARVIS_E2E_DB`/`JARVIS_E2E_MEMORY`/`JARVIS_E2E_CHROMA`);
+nenhuma execução de teste grava em `data/jarvis.db`, `data/memory` ou
+`data/chroma`.
+
+Pendências registradas (não bloqueiam o escopo): execução remota do CI,
+instalacao em venv limpo, teste automatizado de shutdown e validacao manual
+com microfone real.
 
 ---
 
@@ -22,13 +49,14 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 - Tratamento global de erros: `jarvis/core/errors.py`
 - SQLite + migrações: `jarvis/database/connection.py`, `migrator.py`, `events.py`, `migrations/0001_initial.sql`
 - Inicialização: `jarvis/core/bootstrap.py`, `jarvis/__main__.py`
-- Testes: `tests/` (config, logger, errors, database, bootstrap, phase1_chat, memory)
+- Testes: `tests/` (api_errors, config, conversation_manager, streaming, sessões, ws, voz, memória, visão, remediation)
 - `README.md`
 - **Fase 1 concluída: 100%** - Chat funcional com todos os provedores de IA
 - **Fase 2 concluída: 100%** - Memory System com MemoryStore e MemoryManager integrado
 - **Fase 3 concluída: 100%** - Voice Assistant com STT, TTS, wake word e conversa por voz
-- **Restauração da base concluída** - Testes alinhados ao código atual, 45 testes passando, dependências de voz adicionadas ao requirements.txt
-- **Testes de voz adicionados** - 5 arquivos de teste (test_voice_stt.py, test_voice_tts.py, test_voice_wake_word.py, test_voice_audio_utils.py, test_voice_conversation.py) com mocks para todos os motores de voz
+- **Restauração da base concluída** - Testes alinhados ao código atual, 229 casos passando (pytest, revalidado em 07/12/2026), dependências de voz adicionadas ao requirements.txt
+- **Auditoria corretiva 02 concluída (07/12/2026)** - 21 tarefas (A-01 a Q-03) validadas; 229 testes Python, 35 de frontend e 38 casos E2E
+- **Testes de voz adicionados** - 5 arquivos de teste (`tests/test_stt_service.py`, `tests/test_tts_endpoint.py`, `tests/voice-tests/test_wake_word.py`, `tests/test_voice_analysis.py`, `tests/voice-tests/test_voice_conversation_session.py`) com mocks para todos os motores de voz
 - **Correção de importação** - voice_conversation.py corrigido de `jarvoice` para `jarvis.voice`
 
 ---
@@ -140,9 +168,9 @@ PHASE 3 - VOICE ASSISTANT: concluída e validada (STT, TTS, wake word, conversa 
 
 ---
 
-# Fase atual
+# Fase atual (histórico)
 
-PHASE 4 - VISION SYSTEM: em implementação. Captura de tela, OCR e leitura de imagens implementados.
+PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados; captura integrada à interface e interpretação multimodal no cérebro (D-03 da auditoria corretiva 02, encerrada em 07/12/2026).
 
 ### Concluído
 
@@ -171,12 +199,8 @@ PHASE 4 - VISION SYSTEM: em implementação. Captura de tela, OCR e leitura de i
 
 # Próximo passo
 
-Iniciar Phase 4 - Vision System conforme ROADMAP.md. Implementar:
-
-- Captura de tela (screenshot)
-- OCR (EasyOCR/Tesseract)
-- Leitura de imagens
-- Identificação de elementos visuais
-- Interpretação de telas
-
-Itens não checkados em TASKS.md Phase 4.
+Avaliar a abertura das fases seguintes do ROADMAP.md (PHASE 5 - Computer
+Control em diante) em documento próprio. Antes de iniciar código novo,
+resolver as pendências de validação registradas no encerramento da auditoria
+corretiva 02 (execução remota do CI, instalação em venv limpo e teste manual
+com microfone real).

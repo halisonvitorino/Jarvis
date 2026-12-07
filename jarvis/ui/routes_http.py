@@ -16,19 +16,27 @@ from jarvis.brain.conversation_manager import (
     IdempotencyConflictError,
 )
 from jarvis.brain.session_manager import SessionLimitError
-from jarvis.core.config import Settings, get_settings
-from jarvis.integrations.ai_client import AIClientError, VisionUnsupportedError
+from jarvis.core.config import Environment, Settings, get_settings
+from jarvis.core.logger import get_logger
+from jarvis.integrations.ai_client import (
+    AIClientError,
+    AllProvidersUnavailableError,
+    VisionUnsupportedError,
+)
 from jarvis.ui.schemas import (
     CaptureRequest,
     ChatRequest,
     SessionCreateRequest,
     SpeakRequest,
+    WakeWordRequest,
 )
 from jarvis.ui.serializers import serialize_message, serialize_session
 from jarvis.vision.screenshot import ScreenCapture, ScreenshotError
 from jarvis.voice.tts import TextToSpeech, TTSError
 
 STATIC_DIR = Path(__file__).with_name("static")
+
+logger = get_logger(__name__)
 
 #: Maior imagem aceita em uma pergunta (D-006/D-007).
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -43,11 +51,17 @@ def build_http_router(
     get_tts: Callable[[], TextToSpeech | None],
     settings: Settings | None = None,
     capture: ScreenCapture | None = None,
+    get_wake_word: Callable[[], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
-    current_settings = settings or get_settings()
+    current_settings = (
+        settings
+        or getattr(conversation_manager, "settings", None)
+        or get_settings()
+    )
     screen_capture = capture or ScreenCapture()
     last_capture: dict[str, float] = {}
+    wake_word_provider = get_wake_word or (lambda: None)
 
     @router.get("/", response_class=FileResponse)
     def index() -> FileResponse:
@@ -111,19 +125,26 @@ def build_http_router(
                 status_code=503,
                 detail=f"vision_unsupported: {exc}",
             ) from exc
-        # AIClientError herda de RuntimeError: precisa vir ANTES do except
-        # genérico, senão toda falha de provedor viraria 500 (A-002).
-        except AIClientError as exc:
+        # B-05: provedores esgotados é indisponibilidade (503), não erro interno.
+        except AllProvidersUnavailableError:
             raise HTTPException(
                 status_code=503,
-                detail=f"Provedor de IA indisponível: {exc}",
-            ) from exc
+                detail="Provedor de IA indisponível. Tente de novo.",
+            ) from None
+        # AIClientError herda de RuntimeError: precisa vir ANTES do except
+        # genérico, senão toda falha de provedor viraria 500 (A-002).
+        except AIClientError:
+            raise HTTPException(
+                status_code=503,
+                detail="Provedor de IA indisponível. Tente de novo.",
+            ) from None
         except RuntimeError as exc:
-            # Captura erros de dependências faltando (ex: sentence-transformers)
+            # Erro inesperado: 500 sem detalhe interno (C-02/D-04).
+            logger.exception("Falha interna no chat (%s).", type(exc).__name__)
             raise HTTPException(
                 status_code=500,
-                detail=f"Erro de configuração: {exc}",
-            ) from exc
+                detail="Erro interno ao processar a mensagem.",
+            ) from None
 
         # D-003: o servidor não fala mais. ``spoken`` informa só que o áudio
         # pode ser pedido em ``POST /api/voice/speak``.
@@ -218,9 +239,49 @@ def build_http_router(
             headers={"Cache-Control": "no-store"},
         )
 
+    @router.get("/api/voice/wake-word")
+    def wake_word_status() -> dict[str, Any]:
+        """Estado da Wake Word sem iniciar captura (D-021)."""
+        detector = wake_word_provider()
+        return {
+            "available": detector is not None,
+            "listening": bool(getattr(detector, "_is_listening", False)),
+            "phrase": current_settings.wake_word_phrase,
+        }
+
+    @router.post("/api/voice/wake-word")
+    def wake_word_toggle(payload: WakeWordRequest) -> dict[str, Any]:
+        """Ativa/desativa a escuta da Wake Word em tempo de execução (D-021)."""
+        detector = wake_word_provider()
+        if detector is None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "wake_word_unavailable",
+                    "message": "A Wake Word não está configurada neste servidor.",
+                },
+            )
+        try:
+            if payload.enabled:
+                detector.start_listening()
+            else:
+                detector.stop_listening()
+        except Exception as exc:  # noqa: BLE001 - voz é opcional
+            logger.warning("Falha ao alternar a wake word (%s).", type(exc).__name__)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "wake_word_unavailable",
+                    "message": "Não foi possível alternar a Wake Word.",
+                },
+            )
+        return {"enabled": bool(payload.enabled)}
+
     @router.delete("/api/test/sessions")
     def clear_all_sessions() -> dict[str, str]:
-        """Limpa todas as sessões (apenas para testes)."""
+        """Limpa todas as sessões (apenas para testes, fora de produção) (N7)."""
+        if current_settings.environment is not Environment.DEV:
+            raise HTTPException(status_code=404, detail="Rota não encontrada.")
         conversation_manager.session_manager.clear_all_sessions()
         return {"status": "cleared"}
 

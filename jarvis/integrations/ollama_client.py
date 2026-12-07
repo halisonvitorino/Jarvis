@@ -11,6 +11,8 @@ from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
     NonRetryableError,
+    describe_http_failure,
+    is_non_retryable_status,
     iter_sse_payloads,
     openai_sse_delta,
 )
@@ -34,9 +36,12 @@ class OllamaClient(AIClient):
         self,
         base_url: str | None = None,
         model: str | None = None,
+        timeout: float = 60.0,
     ) -> None:
         self.base_url = (base_url or "http://127.0.0.1:11434").rstrip("/")
         self.model = model or "llama3.2"
+        #: Prazo de cada requisição, configurável por ``Settings`` (B-03).
+        self.timeout = float(timeout)
 
     def generate(
         self,
@@ -88,7 +93,7 @@ class OllamaClient(AIClient):
                 headers=headers,
                 method="POST",
             )
-            with request.urlopen(req, timeout=60) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise OllamaError("A resposta do Ollama excede o limite permitido.")
@@ -145,7 +150,7 @@ class OllamaClient(AIClient):
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with request.urlopen(req, timeout=60) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise OllamaError("A resposta do Ollama excede o limite permitido.")
@@ -199,10 +204,18 @@ class OmnirouteClient(AIClient):
     de modelos, enquanto o Ollama executa modelos localmente.
     """
 
-    def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout: float = 60.0,
+    ) -> None:
         self.base_url = (base_url or "http://127.0.0.1:20128/v1").rstrip("/")
         self.api_key = api_key or os.getenv("OMNIROUTE_API_KEY", "")
         self.model = model or "default"
+        #: Prazo de cada requisição, configurável por ``Settings`` (B-03).
+        self.timeout = float(timeout)
 
     def generate(
         self,
@@ -230,12 +243,20 @@ class OmnirouteClient(AIClient):
             OmnirouteError: Se a solicitação falhar.
         """
         if model is None:
-            model = "default"
+            model = self.model or "default"
+
+        # B-04: ``/chat/completions`` é compatível com OpenAI e espera
+        # ``messages``, não ``prompt``/``system``.
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
 
         payload: dict[str, Any] = {
             "model": model,
-            "prompt": prompt,
-            "system": system_prompt,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
             "max_tokens": max_tokens,
         }
 
@@ -250,7 +271,7 @@ class OmnirouteClient(AIClient):
                 headers=headers,
                 method="POST",
             )
-            with request.urlopen(req, timeout=60) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise OmnirouteError("A resposta do Omniroute excede o limite permitido.")
@@ -281,10 +302,16 @@ class OmnirouteClient(AIClient):
         max_tokens: int = MAX_GENERATED_TOKENS,
     ):
         """Transmite a resposta do Omniroute em deltas via SSE (C-006)."""
+        messages: list[dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+
         payload: dict[str, Any] = {
             "model": model or self.model or "default",
-            "prompt": prompt,
-            "system": system_prompt,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
             "max_tokens": max_tokens,
             "stream": True,
         }
@@ -301,7 +328,7 @@ class OmnirouteClient(AIClient):
         )
 
         try:
-            with request.urlopen(req, timeout=60) as response:
+            with request.urlopen(req, timeout=self.timeout) as response:
                 for chunk in iter_sse_payloads(response):
                     delta = openai_sse_delta(chunk)
                     if delta:
@@ -313,15 +340,16 @@ class OmnirouteClient(AIClient):
 
     @staticmethod
     def _raise_http_error(exc: error.HTTPError) -> None:
-        """Mapeia o erro HTTP do Omniroute (429 nao deve sofrer retry)."""
-        error_body = exc.read().decode("utf-8", errors="replace")[:200]
-        if exc.code == 429:
+        """Classifica o erro HTTP do Omniroute (B-03/B-04).
+
+        429 e 4xx definitivos viram ``NonRetryableError``. O corpo da resposta
+        não é propagado (D-04).
+        """
+        if is_non_retryable_status(exc.code):
             raise NonRetryableError(
-                f"Quota do Omniroute excedida (HTTP 429): {error_body}"
+                f"O Omniroute recusou a solicitação (HTTP {exc.code})."
             ) from exc
-        raise OmnirouteError(
-            f"A solicitação ao Omniroute falhou (HTTP {exc.code}): {error_body}"
-        ) from exc
+        raise OmnirouteError(describe_http_failure("Omniroute", exc.code)) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API do Omniroute está configurada."""

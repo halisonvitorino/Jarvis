@@ -1,6 +1,11 @@
 # Testing Plan Summary - Interface Change Analysis
 
-## Task Status: PAUSED - Awaiting User Instructions
+> **Nota (07/12/2026):** a seção abaixo é histórica e ficou pausada; a
+decisão foi coberta depois pelos specs `tests/chat_assistant-tests/` e pelo
+E2E do CI. Estado atual e comandos oficiais estão no `README.md` e no
+encerramento da auditoria corretiva 02 (`AUDITORIA_CORRETIVA_02.md`, seção 11).
+
+## Task Status (histórico): PAUSED - Awaiting User Instructions
 
 ### What I've Explored So Far:
 
@@ -55,7 +60,8 @@ The user needs to decide which approach to take:
 
 # Matriz dos testes Python (Onda 2 — A-013)
 
-Executados por `python -m pytest -q` (baseline após A-013: **125 passed**).
+Executados por `python -m pytest -q` (baseline após A-013: **125 passed**;
+contagem atual em 07/12/2026: **229 passed**).
 Nenhum deles usa rede, chave de API ou lê/escreve dados reais: banco, memória e
 vetor são temporários/fakes.
 

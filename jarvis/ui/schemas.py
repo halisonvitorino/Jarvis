@@ -52,6 +52,12 @@ class SpeakRequest(BaseModel):
         return text
 
 
+class WakeWordRequest(BaseModel):
+    """Ativação/desativação da Wake Word (D-021)."""
+
+    enabled: bool = Field(default=True)
+
+
 class CaptureRequest(BaseModel):
     """Pedido de captura de tela (D-006)."""
 

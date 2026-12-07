@@ -862,3 +862,91 @@ modificar o projeto.
 O agente principal deve primeiro auditar, confirmar e decompor o
 trabalho. A implementação só começa após aprovação explícita do usuário
 sobre o backlog e o primeiro lote de tarefas.
+
+---
+
+# 11. Relatório de encerramento (07/12/2026)
+
+**Status da rodada: CONCLUÍDA**, com três ressalvas operacionais listadas
+em 11.4 (nenhuma delas altera código desta rodada).
+
+Validação executada nesta data, depois de todas as correções:
+
+| Comando | Resultado |
+| --- | --- |
+| `.venv/Scripts/python.exe -m pytest -q` | **229 passed**, exit 0, 34,10 s |
+| `npx tsc --noEmit` (`jarvis/ui/tanstack`) | exit 0 |
+| `npx vitest run` (`jarvis/ui/tanstack`) | **35 passed**, 5 arquivos, exit 0 |
+| `npm run build` (`jarvis/ui/tanstack`) | exit 0 |
+| `POST /api/vision/capture` (`{"monitor":1,"confirm":true}`) | **200**, PNG 1366×768 (117.758 bytes) |
+
+## 11.1 Status por tarefa
+
+| ID | Status | Evidência principal |
+| --- | --- | --- |
+| A-01 | `PASSOU` | `git ls-files` sem `data/`, `*.db` ou `chroma*`; `None/chroma.sqlite3` e `None/chroma/chroma.sqlite3` removidos do índice; `.gitignore` cobre `data/`, `*.db`, `*.db-wal`, `*.db-shm`, `screenshots/`, `data/voice/recordings/`. Os PNG em `prototipo/` são documentação intencional. |
+| A-02 | `PASSOU` (local) | `.github/workflows/tests.yml` com jobs `backend`, `frontend` (tsc + vitest + build) e `e2e` com `needs: [backend, frontend]`; resumo JUnit publicado e artefatos anexados. `pytest` verde local. Execução real no GitHub não verificada (ver 11.4). |
+| A-03 | `PASSOU` (com ressalva) | `pyproject.toml` é a fonte única: `chromadb` e `sentence-transformers` nas dependências; extras `dev`, `voice` e `vision`. `.env.example` presente, sem chave real. `tests/test_config.py::test_pyproject_declara_os_extras_de_voz_e_visao`. Instalação em venv limpo não revalidada (ver 11.4). |
+| A-04 | `PASSOU` | `test_remediation.py::test_falha_da_memoria_nao_derruba_o_chat`; `test_memory_manager.py::test_falha_de_embedding_nao_levanta`; timeout e limiar em `Settings`. |
+| A-05 | `PASSOU` | `test_remediation.py::test_banco_cheio_nao_bloqueia_nova_sessao`; `test_session_manager_limits.py` (429, append-only acima de 20, `delete_session`). |
+| B-01 | `PASSOU` | `test_memoria_de_outra_sessao_entra_no_prompt`, `test_memoria_de_outro_usuario_nao_vaza`, `test_perfil_pode_ser_esquecido`; perfil no prompt via `PROFILE_CONTEXT_FIELDS`. |
+| B-02 | `PASSOU` | `test_limiar_descarta_resultados_distantes`; `tests/memory-system-tests/test_vector_store.py` (conteúdo, metadados, isolamento, persistência). |
+| B-03 | `PASSOU` | `test_config.py::test_provider_order_configuravel_por_env`; `test_retry.py`; `test_4xx_nao_dispara_retry`; `test_model_router.py`. |
+| B-04 | `PASSOU` | `test_omniroute_envia_messages` (payload `messages`); `test_ai_client_errors.py` (429/5xx/timeout, chave não exposta). |
+| B-05 | `PASSOU` | `test_sem_provedor_configurado_levanta_indisponibilidade` + `AllProvidersUnavailableError`; `test_api_errors.py` (503 para provedores, 500 sem detalhe interno). |
+| C-01 | `PASSOU` | `create_app(manager=..., settings=...)` usado em `test_remediation.py::test_rota_de_teste_nao_existe_em_producao` e em todo `tests/api_fixtures.py`; `test_api_errors.py::test_app_de_modulo_e_resolvido_sob_demanda`. |
+| C-02 | `PASSOU` | `docs/contrato-http.md` (endpoints, correlação, reconexão) e `docs/protocolo-ws.md` (v1, erros, versões aceitas); `test_ws_protocol.py`, `test_cors.py`. |
+| C-03 | `PASSOU` | Simulação é toggle explícito (`useState(false)` + botão "Usar simulação"), nunca padrão; `test_ws_states.py` (thinking/speaking/idle); 35 testes de frontend; specs MS/CT. |
+| C-04 | `PASSOU` | `test_ws_security.py` (origem externa/ausente/parecida), `test_cors.py`, `test_api_errors.py::test_corpo_acima_do_limite_da_413` e `test_cliente_fora_do_loopback_da_403`; modelo local documentado no contrato. |
+| D-01 | `PASSOU` (código/testes) | `test_ws_audio.py` (base64 inválido, estado, limite, nenhum arquivo em disco), `test_stt_service.py`, `test_tts_endpoint.py`, `test_voice_conversation_session.py`; teste manual com microfone real permanece do usuário. |
+| D-02 | `PASSOU` | `wake_word.py` integrado ao `lifespan` (`detector.start_listening()` / `stop_listening()`), toggle na interface; `tests/voice-tests/test_wake_word.py`, `test_te04_wake_word_variations`. |
+| D-03 | `PASSOU` | `/api/vision/capture` com confirmação, captura desligada (403), intervalo (429), imagem reduzida e sem arquivo em disco (`test_vision_capture.py`); multimodal com fallback (`test_vision_chat.py`); captura real validada em 07/12/2026 (200, PNG 1366×768). |
+| D-04 | `PASSOU` | `test_tts_endpoint.py::test_speak_nao_grava_em_data_voice_output`, `test_ws_audio.py::test_nenhum_arquivo_de_audio_fica_no_disco`, `test_vision_capture.py::test_captura_nao_grava_arquivo`, `test_vision_chat.py::test_historico_nao_guarda_o_binario`. |
+| Q-01 | `PASSOU` | Três comandos oficiais no README (backend, frontend, E2E) e no CI; 229 testes Python, 35 de frontend, 38 casos E2E em 6 specs; nenhum teste exige rede ou chave. |
+| Q-02 | `PASSOU` | Este documento, `PROGRESS.md`, `TASKS.md`, `TESTING_PLAN.md` e `README.md` atualizados em 07/12/2026 com números de execuções identificáveis. |
+| Q-03 | `PASSOU` (com ressalva) | `lifespan` encerra wake word e os dois `ThreadPoolExecutor` (`shutdown(wait=True, cancel_futures=True)`); turnos serializados por sessão e isolamento cobertos por `test_session_manager_limits.py` / `test_ws_states.py`. Não há teste dedicado ao shutdown em si (ver 11.4). |
+
+## 11.2 Objetivo de encerramento (seção 9) — onde cada ponto foi comprovado
+
+1. Instalação reproduzível: validada por `pyproject.toml` + `.env.example` + CI (ressalva 11.4).
+2. CI verde: workflow separado e verde localmente; execução remota pendente.
+3. Chat com memória indisponível: A-04.
+4. Memória entre sessões com isolamento: B-01/B-02.
+5. Gemini principal + fallback: B-03/B-04/B-05.
+6. Contrato HTTP/WS consistente: C-02.
+7. Interface com dados reais e sem simulação silenciosa: C-03.
+8. Voz de ponta a ponta: D-01.
+9. Wake Word controlável: D-02.
+10. Captura com consentimento e multimodal: D-03.
+11. Privacidade de logs/arquivos: D-04 e A-01.
+12. Documentação coerente: Q-02.
+
+## 11.3 Higiene de dados desta rodada
+
+- Testes E2E/pytest não tocam mais em `data/jarvis.db`, `data/memory/` nem
+  `data/chroma`: `tests/api_fixtures.py` usa `data/e2e/` (`JARVIS_E2E_DATA`,
+  `JARVIS_E2E_DB`, `JARVIS_E2E_MEMORY`, `JARVIS_E2E_CHROMA`).
+- Perfil `default` limpo de nomes e preferências de teste (backups em
+  `data/backup/20261207T174519Z/` e `data/backup/20261207T175200Z/`).
+- Conversas de teste removidas do banco real; `data/jarvis.db` mantém apenas
+  conversas de uso real.
+
+## 11.4 Pendências e limitações (não bloqueiam o escopo)
+
+- **A-02 — execução remota do CI:** o workflow foi revisado e o `pytest`
+  passa localmente, mas nenhuma execução no GitHub Actions foi observada
+  nesta rodada, porque push não é autorizado. Link verde continua a ser
+  pendência do usuário.
+- **A-03 — instalação em ambiente virtual limpo:** não reexecutada; a
+  comparação declarativa `pyproject.toml` × `requirements*.txt` × documentação
+  foi feita e está coberta por teste.
+- **Q-03 — teste de shutdown:** o encerramento coordenado está implementado no
+  `lifespan`, mas não existe teste automatizado específico para ele.
+- **Testes manuais de dispositivo:** microfone, alto-falantes e wake word com
+  áudio real continuam sendo validação manual do usuário (D-01/D-02).
+- **Suíte E2E completa:** não foi reexecutada por inteiro nesta data; o caso
+  MS-14 foi executado isolado com sucesso após as correções de sessão e de
+  banco.
+
+Com a rodada encerrada, o próximo passo autorizado é avaliar novas fases
+(PHASE 5 em diante) em documento próprio.

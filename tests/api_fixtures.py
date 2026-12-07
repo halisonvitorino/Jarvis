@@ -11,17 +11,37 @@ substituídos. Por isso o ``TestClient`` precisa se apresentar como loopback
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
 from jarvis.brain.conversation_manager import ConversationManager
-from jarvis.core.config import load_settings
+from jarvis.core.config import PROJECT_ROOT, load_settings
 from jarvis.ui.api import create_app
 
 # Requisições simuladas como vindas de 127.0.0.1 (passa no TrustedHost e no loopback).
 _LOOPBACK_CLIENT = ("127.0.0.1", 50000)
+
+E2E_DATA_DIR = Path(os.environ.get("JARVIS_E2E_DATA", PROJECT_ROOT / "data" / "e2e"))
+
+#: Banco exclusivo dos testes. Os testes apagam sessões a cada caso
+#: (``DELETE /api/test/sessions``) e criam conversas de teste: com o caminho
+#: padrão isso apagaria as conversas reais e deixaria resíduo em
+#: ``data/jarvis.db``. Sobrescreva com ``JARVIS_E2E_DB`` se precisar.
+E2E_DATABASE_PATH = Path(
+    os.environ.get("JARVIS_E2E_DB", E2E_DATA_DIR / "jarvis-e2e.db")
+)
+
+#: Memória de longo prazo e índice vetorial exclusivos dos testes. Os testes
+#: gravam nomes e preferências de teste no perfil ``default``: com os caminhos
+#: padrão isso contaminava ``data/memory/long_term.json`` e ``data/chroma``.
+#: Sobrescreva com ``JARVIS_E2E_MEMORY`` / ``JARVIS_E2E_CHROMA`` se precisar.
+E2E_MEMORY_DIR = Path(os.environ.get("JARVIS_E2E_MEMORY", E2E_DATA_DIR / "memory"))
+E2E_CHROMA_PATH = Path(os.environ.get("JARVIS_E2E_CHROMA", E2E_DATA_DIR / "chroma"))
 
 
 class MockProviderClient:
@@ -54,6 +74,25 @@ class MockProviderClient:
             }
         )
         return _simulate_response(prompt, self.default_response)
+
+    def generate_stream(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = 2048,
+    ) -> Iterator[str]:
+        """Espelha o padrão de ``AIClient``: um único delta com a resposta inteira."""
+        yield self.generate(
+            prompt,
+            system_prompt=system_prompt,
+            model=model,
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+        )
 
 
 def _simulate_response(prompt: str, default_response: str) -> str:
@@ -115,6 +154,9 @@ def create_test_manager(provider: str = "gemini") -> ConversationManager:
     """``ConversationManager`` com settings de teste e todos os provedores simulados."""
     settings = load_settings(
         _env_file=None,
+        database_path=E2E_DATABASE_PATH,
+        memory_dir=E2E_MEMORY_DIR,
+        chroma_path=E2E_CHROMA_PATH,
         default_provider=provider,
         gemini_api_key="test-key",
         nvidia_api_key="test-key",

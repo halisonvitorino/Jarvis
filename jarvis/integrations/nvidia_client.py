@@ -12,6 +12,8 @@ from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
     NonRetryableError,
+    describe_http_failure,
+    is_non_retryable_status,
     iter_sse_payloads,
     openai_sse_delta,
 )
@@ -32,10 +34,13 @@ class NvidiaClient(AIClient):
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
+        timeout: float = 60.0,
     ) -> None:
         self.api_key = api_key or os.getenv("JARVIS_NVIDIA_API_KEY", "") or os.getenv("NVIDIA_API_KEY", "")
         self.base_url = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
         self.model = model or "nvidia/nemotron-3-ultra-550b-a55b"
+        #: Prazo de cada requisição, configurável por ``Settings`` (B-03).
+        self.timeout = float(timeout)
 
     def generate(
         self,
@@ -100,7 +105,7 @@ class NvidiaClient(AIClient):
                 method="POST",
             )
 
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
                 response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(response_bytes) > MAX_RESPONSE_BYTES:
                     raise NvidiaError(
@@ -172,7 +177,7 @@ class NvidiaClient(AIClient):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
                 for chunk in iter_sse_payloads(response):
                     delta = openai_sse_delta(chunk)
                     if delta:
@@ -184,15 +189,16 @@ class NvidiaClient(AIClient):
 
     @staticmethod
     def _raise_http_error(exc: urllib.error.HTTPError) -> None:
-        """Mapeia o erro HTTP da NVIDIA (429 nao deve sofrer retry)."""
-        error_body = exc.read().decode("utf-8", errors="replace")[:200]
-        if exc.code == 429:
+        """Classifica o erro HTTP da NVIDIA (B-03).
+
+        429 e 4xx definitivos viram ``NonRetryableError``. O corpo da resposta
+        não é propagado (D-04).
+        """
+        if is_non_retryable_status(exc.code):
             raise NonRetryableError(
-                f"Quota da NVIDIA excedida (HTTP 429): {error_body}"
+                f"A NVIDIA recusou a solicitação (HTTP {exc.code})."
             ) from exc
-        raise NvidiaError(
-            f"A solicitação à NVIDIA falhou (HTTP {exc.code}): {error_body}"
-        ) from exc
+        raise NvidiaError(describe_http_failure("NVIDIA", exc.code)) from exc
 
     def is_available(self) -> bool:
         """Verifica se a chave API da NVIDIA está configurada."""
