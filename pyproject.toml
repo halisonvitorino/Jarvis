@@ -32,6 +32,7 @@ vision = [
     "easyocr>=1.6,<2",
     "Pillow>=10.0,<11",
 ]
+automation = ["pyautogui>=0.9,<1"]
 
 [project.scripts]
 jarvis = "jarvis.__main__:main"

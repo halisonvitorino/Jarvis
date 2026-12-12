@@ -6,12 +6,12 @@ This prompt guides you through a complete QA workflow using MCP servers and AI a
 
 ---
 
-## 🎯 STEP 1: Read PRD.md and ROADMAP.md files
+## 🎯 STEP 1: Read PROJECT_CONTEXT.md and ROADMAP.md files
 
 ### Prompt:
 
 I need to start a testing workflow.
-Read PRD.md and ROADMAP.md files
+Read PROJECT_CONTEXT.md and ROADMAP.md files
 Focus on - PHASE 3 VOICE ASSISTANT - Only
 Summarize the key requirements, acceptance criteria and testing scope.
 

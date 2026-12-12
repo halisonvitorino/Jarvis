@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
 /**
@@ -12,6 +14,15 @@ const UI_URL = process.env.JARVIS_E2E_UI ?? BASE_URL;
 
 /** Campo de texto do rodapé do painel. */
 const ENTRADA = /Fale com o JARVIS/;
+
+/**
+ * Arquivos de controle do reinício real do servidor (ver tests/e2e_server.py).
+ * O teste grava `.request`; o launcher cria outra instância e grava `.done`.
+ */
+const RESTART_REQUEST = path.resolve(
+  process.env.JARVIS_E2E_RESTART_FILE ?? 'data/e2e/restart.request',
+);
+const RESTART_DONE = RESTART_REQUEST.replace(/\.request$/, '.done');
 
 const entrada = (page: Page) => page.getByPlaceholder(ENTRADA);
 /** Painel de transcrição é o `<aside>` da direita. */
@@ -423,14 +434,25 @@ test.describe('Sistema de Memória — Phase 2', () => {
       await expectPerfilLembrado(resposta);
     });
 
-    // MS-20: Memory survives server restart (simulated by new page load)
+    // MS-20: Memory survives a real server restart
     test('MS-20: memória sobrevive a reinicialização do servidor', async ({ page }) => {
       // Create session with messages
-      await perguntar(page, 'Teste de persistência após reload');
+      await perguntar(page, 'Teste de persistência após restart');
 
-      // Reload page (simulates server restart from frontend perspective)
+      // Reinício real: o launcher de teste encerra esta instância do app e cria
+      // outra (novas conexões de banco e de memória). Não é um reload de página.
+      await fs.promises.rm(RESTART_DONE, { force: true });
+      await fs.promises.writeFile(RESTART_REQUEST, 'restart\n');
+      await expect
+        .poll(() => fs.existsSync(RESTART_DONE), { timeout: 90000 })
+        .toBe(true);
+
+      // A nova instância do servidor serve a mesma conversa.
       await page.reload({ waitUntil: 'networkidle' });
       await expect(page).toHaveTitle('JARVIS — Painel de controle');
+      await expect(page.getByRole('status').first()).toContainText('CONECTADO', {
+        timeout: 30000,
+      });
 
       // Verify session still exists in history (a conversa base)
       const item = page.getByRole('button', { name: /Sessão base/ });

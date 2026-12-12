@@ -104,9 +104,9 @@ test.describe('API de Chat — Phase 1', () => {
     expect(response.status()).toBe(422);
   });
 
-  // CT-16 — Corpo acima do limite (413)
-  test('CT-16: rejeita corpo acima de 64 KiB com 413', async ({ request }) => {
-    const bigMessage = 'x'.repeat(64 * 1024 + 1);
+  // CT-16 — Corpo acima do limite (413). O limite é 8 MiB (docs/contrato-http.md).
+  test('CT-16: rejeita corpo acima de 8 MiB com 413', async ({ request }) => {
+    const bigMessage = 'x'.repeat(8 * 1024 * 1024 + 1);
 
     const response = await request.post(`${BASE_URL}/api/chat`, {
       data: { session_id: 'x', message: bigMessage },

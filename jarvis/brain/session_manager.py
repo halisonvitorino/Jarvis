@@ -251,9 +251,15 @@ class SessionManager:
         return list(self.get_session(session_id).messages)
 
     def clear_all_sessions(self) -> None:
-        """Remove todas as sessões (útil para testes)."""
+        """Remove todas as sessões (útil para testes).
+
+        Também zera o contador de sessões criadas nesta execução: sem isso, uma
+        suíte longa que limpa entre os testes chega a ``MAX_SESSIONS`` e passa a
+        receber 429 em todas as conversas novas.
+        """
         with self._sessions_lock:
             self._sessions.clear()
+            self._created_this_run = 0
             with open_connection(self.database_path) as conn:
                 conn.execute("DELETE FROM messages")
                 conn.execute("DELETE FROM sessions")

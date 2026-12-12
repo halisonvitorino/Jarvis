@@ -118,6 +118,21 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_MEMORY_MAX_RESULTS` | `5`            | Memórias recuperadas por turno                    |
 | `JARVIS_WAKE_WORD_ENABLED` | `false`         | Liga a escuta da Wake Word na inicialização       |
 | `JARVIS_WAKE_WORD_PHRASE`  | `jarvis`        | Palavra de ativação                               |
+| `JARVIS_AUTOMATION_ENABLED` | `false`        | Liga as rotas de controle do computador            |
+| `JARVIS_AUTOMATION_INPUT_ENABLED` | `false`  | Liga mouse, teclado e atalhos                      |
+| `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true` | Exige confirmação em ação destrutiva      |
+| `JARVIS_AUTOMATION_ALLOWED_DIRS` | `data/automation` | Pastas permitidas, separadas por vírgula     |
+| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS` | `notepad,calc,mspaint` | Programas permitidos                |
+| `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES` | `10485760` | Limite de cada download                 |
+
+## Controle do computador
+
+As rotas `/api/automation` abrem programas, manipulam arquivos, usam mouse e
+teclado, controlam janelas e abrem sites. A automação fica desligada por
+padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true`. Mouse e teclado exigem
+também `JARVIS_AUTOMATION_INPUT_ENABLED=true`. O plano e a política de
+segurança estão em [docs/PHASE_5_PLAN.md](docs/PHASE_5_PLAN.md). O pacote
+opcional `pyautogui` vem no extra `automation`.
 
 ## Voz e visão
 

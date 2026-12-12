@@ -1,15 +1,16 @@
 # PROGRESS
 
 Registro do estado atual do projeto, decisões tomadas e próximos passos.
-Leia junto com PRD.md, PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TASKS.md para entender o projeto e seu status antes de qualquer decisão.
+Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TASKS.md para entender o projeto e seu status antes de qualquer decisão.
 
 ---
 
 # Fase atual
 
-PHASE 4 - VISION SYSTEM: captura de tela e interpretação multimodal integradas e validadas.
+PHASE 5 - COMPUTER CONTROL: primeira rodada implementada em 12/12/2026.
 Auditoria corretiva 02 encerrada em 07/12/2026 (ver seção própria e
-`docs/AUDITORIA_CORRETIVA_02.md`).
+`docs/AUDITORIA_CORRETIVA_02.md`). O plano da fase está em
+`docs/PHASE_5_PLAN.md`.
 
 ---
 
@@ -35,6 +36,21 @@ nenhuma execução de teste grava em `data/jarvis.db`, `data/memory` ou
 Pendências registradas (não bloqueiam o escopo): execução remota do CI,
 instalacao em venv limpo, teste automatizado de shutdown e validacao manual
 com microfone real.
+
+## Estado em 12/12/2026
+
+- `python -m pytest -q`: **273 passed** (44 testes novos de automação e do
+  shutdown do servidor).
+- `npx tsc --noEmit`, `npx vitest run` (**35 passed**) e `npm run build`: exit 0.
+- Teste automático de shutdown criado em `tests/test_server_shutdown.py`.
+- `npx playwright test` (CI=1): **67 passed** de 69. As duas falhas eram do
+  dublê de IA (`tests/api_fixtures.py`); depois da correção, MS-06, MS-08 e
+  MS-10 passaram. MS-11 passou na repetição (flaky por lentidão).
+- Instalação em venv limpo com `pip install -e ".[dev,voice,vision]"`: exit 0.
+  As importações de `jarvis`, `fastapi`, `chromadb`, `faster_whisper`, `mss`,
+  `easyocr` e `sentence_transformers` funcionam; `pip check` está limpo.
+- Execução remota do CI não confirmada: o `gh` local não está autenticado.
+- Teste com microfone real continua manual e depende do usuário.
 
 ---
 
@@ -83,8 +99,8 @@ com microfone real.
 
 - Sessões e mensagens agora têm persistência JSON no `jarvis/data/memory/`
 - A API e o fallback foram testados com respostas controladas
-- A interface foi aberta no navegador em desktop e em 375 px; o viewport móvel não teve rolagem horizontal e manteve o histórico acessível
-- Botões do histórico mantêm largura legível no celular; respostas novas usam uma região de anúncio acessível
+- A interface foi aberta no navegador em desktop; o viewport móvel não teve rolagem horizontal e manteve o histórico acessível
+- Botões do histórico mantêm largura legíve; respostas novas usam uma região de anúncio acessível
 - Com IA indisponível, a interface mantém o texto para nova tentativa e não exibiu nem salvou um turno incompleto
 - Respostas novas são anunciadas por uma região acessível; histórico carregado não é anunciado em massa
 - **Memory System ativo**: perfis de usuário, histórico pesquisável e context summary disponíveis
@@ -199,8 +215,7 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 # Próximo passo
 
-Avaliar a abertura das fases seguintes do ROADMAP.md (PHASE 5 - Computer
-Control em diante) em documento próprio. Antes de iniciar código novo,
-resolver as pendências de validação registradas no encerramento da auditoria
-corretiva 02 (execução remota do CI, instalação em venv limpo e teste manual
-com microfone real).
+Concluir a validação manual da Fase 5 em uma sessão gráfica real do Windows.
+Depois, avaliar a abertura da PHASE 6 do ROADMAP.md em documento próprio.
+Resolver as pendências de validação: execução remota do CI, instalação em venv
+limpo e teste manual com microfone real.

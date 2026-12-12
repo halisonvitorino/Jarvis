@@ -167,7 +167,7 @@ Adicionar comunicação por voz ao Jarvis.
 
 Nota: Busca vetorial (ChromaDB) da Phase 2 está pendente como ajuste futuro. Fase 3 foca exclusivamente em voz conforme disciplina de fase.
 
---- tivo:
+Objetivo:
 Permitir interação por voz.
 
 ## Speech To Text
@@ -183,7 +183,7 @@ Permitir interação por voz.
 ## Wake Word
 
 - [x] Detectar "Jarvis"
-- [x] Detectar "Hermes"
+- [x] Detectar palmas
 
 ## Conversação
 
@@ -232,30 +232,34 @@ escopo daquela rodada.
 Objetivo:
 Controlar o Windows como um usuário humano.
 
+Status: primeira rodada implementada em `jarvis/automation/` e
+`jarvis/ui/routes_automation.py`. Plano em `docs/PHASE_5_PLAN.md`.
+A automação fica desligada por padrão (`JARVIS_AUTOMATION_ENABLED=false`).
+
 ## Sistema
 
-- [ ] Abrir programas
-- [ ] Fechar programas
-- [ ] Listar processos
+- [x] Abrir programas
+- [x] Fechar programas
+- [x] Listar processos
 
 ## Automação
 
-- [ ] Mouse
-- [ ] Teclado
-- [ ] Atalhos
+- [x] Mouse
+- [x] Teclado
+- [x] Atalhos
 
 ## Arquivos
 
-- [ ] Criar arquivos
-- [ ] Mover arquivos
-- [ ] Renomear arquivos
-- [ ] Excluir arquivos
+- [x] Criar arquivos
+- [x] Mover arquivos
+- [x] Renomear arquivos
+- [x] Excluir arquivos
 
 ## Navegador
 
-- [ ] Abrir sites
+- [x] Abrir sites
 - [ ] Preencher formulários
-- [ ] Fazer downloads
+- [x] Fazer downloads
 
 ---
 

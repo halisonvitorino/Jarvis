@@ -64,3 +64,60 @@ class CaptureRequest(BaseModel):
     monitor: int = Field(default=1, ge=0, le=8)
     confirm: bool = Field(default=False)
     session_id: str | None = Field(default=None, max_length=64)
+
+
+class AutomationProcessOpenRequest(BaseModel):
+    """Abrir um programa permitido (Fase 5)."""
+
+    program: str = Field(min_length=1, max_length=260)
+    args: list[str] = Field(default_factory=list, max_length=20)
+
+
+class AutomationProcessCloseRequest(BaseModel):
+    """Fechar um processo pelo PID."""
+
+    pid: int = Field(gt=0)
+    confirm: bool = Field(default=False)
+
+
+class AutomationFileRequest(BaseModel):
+    """Ação de arquivo em pasta permitida."""
+
+    action: str = Field(min_length=1, max_length=16)
+    path: str = Field(min_length=1, max_length=1000)
+    destination: str | None = Field(default=None, max_length=1000)
+    name: str | None = Field(default=None, max_length=255)
+    content: str = Field(default="", max_length=100_000)
+    confirm: bool = Field(default=False)
+    overwrite: bool = Field(default=False)
+
+
+class AutomationInputRequest(BaseModel):
+    """Ação de mouse, teclado ou atalho."""
+
+    action: str = Field(min_length=1, max_length=16)
+    x: int = Field(default=0, ge=0, le=100_000)
+    y: int = Field(default=0, ge=0, le=100_000)
+    clicks: int = Field(default=1, ge=1, le=3)
+    text: str = Field(default="", max_length=4000)
+    keys: list[str] = Field(default_factory=list, max_length=4)
+    amount: int = Field(default=0, ge=-100, le=100)
+
+
+class AutomationWindowRequest(BaseModel):
+    """Ação de janela: foco ou movimentação."""
+
+    action: str = Field(min_length=1, max_length=16)
+    id: int = Field(gt=0)
+    x: int = Field(default=0, ge=-100_000, le=100_000)
+    y: int = Field(default=0, ge=-100_000, le=100_000)
+    width: int = Field(default=800, ge=1, le=20_000)
+    height: int = Field(default=600, ge=1, le=20_000)
+
+
+class AutomationBrowserRequest(BaseModel):
+    """Abrir site ou baixar arquivo."""
+
+    action: str = Field(min_length=1, max_length=16)
+    url: str = Field(min_length=1, max_length=2000)
+    filename: str | None = Field(default=None, max_length=255)

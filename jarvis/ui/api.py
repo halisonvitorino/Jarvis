@@ -36,6 +36,7 @@ from jarvis.ui.middlewares import (
     RequestBodyLimitMiddleware,
     security_headers,
 )
+from jarvis.ui.routes_automation import build_automation_router
 from jarvis.ui.routes_http import STATIC_DIR, build_http_router
 from jarvis.ui.routes_ws import build_ws_router
 from jarvis.vision.screenshot import ScreenCapture
@@ -178,6 +179,7 @@ def create_app(
             get_wake_word=lambda: getattr(app.state, "wake_word", None),
         )
     )
+    app.include_router(build_automation_router(resolved))
     app.include_router(
         build_ws_router(
             manager,

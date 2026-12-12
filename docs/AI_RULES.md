@@ -1,11 +1,11 @@
 # AI DEVELOPMENT RULES
 
-Antes de gerar qualquer código :
+Antes de gerar qualquer código entenda e:
 
-1. Ler PROJECT_CONTEXT.md
-2. Ler PRD.md
+1. Ler AGENTS_RULES.md
+2. Ler PROJECT_CONTEXT.md
 3. Ler ARCHITECTURE.md
-4. Ler TASKS.md
+4. Ler TASKS.md atualizando o que ja foi finalizado
 5. Ler PROGRESS.md
 6. Ler ROADMAP.md
 
@@ -72,6 +72,4 @@ Sempre propor:
 
 - melhorias
 - refatorações
-- otimizações
-
-quando identificar oportunidades.
+- otimizações quando identificar oportunidades.

@@ -113,6 +113,31 @@ class Settings(BaseSettings):
     wake_word_enabled: bool = Field(default=False)
     wake_word_phrase: str = Field(default="jarvis")
 
+    # Automação (Fase 5). Desligada por padrão.
+    automation_enabled: bool = Field(default=False)
+    automation_input_enabled: bool = Field(default=False)
+    automation_require_confirmation: bool = Field(default=True)
+    automation_allowed_dirs: list[Path] = Field(
+        default_factory=lambda: [Path("data/automation")]
+    )
+    automation_allowed_programs: list[str] = Field(
+        default_factory=lambda: ["notepad", "calc", "mspaint"]
+    )
+    automation_max_download_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+
+    @field_validator("automation_allowed_dirs", "automation_allowed_programs", mode="before")
+    @classmethod
+    def _split_automation_list(cls, value: object) -> object:
+        """Aceita listas separadas por vírgula em variáveis de ambiente."""
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("["):
+                return value
+            return [item.strip() for item in text.split(",") if item.strip()]
+        return value
+
     @field_validator("provider_order", mode="before")
     @classmethod
     def _split_provider_order(cls, value: object) -> object:
@@ -186,6 +211,7 @@ class Settings(BaseSettings):
             self.database_path.parent,
             self.chroma_path,
             self.memory_dir,
+            *self.automation_allowed_dirs,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

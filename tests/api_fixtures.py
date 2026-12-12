@@ -73,7 +73,7 @@ class MockProviderClient:
                 "max_tokens": max_tokens,
             }
         )
-        return _simulate_response(prompt, self.default_response)
+        return _simulate_response(prompt, self.default_response, system_prompt)
 
     def generate_stream(
         self,
@@ -95,9 +95,21 @@ class MockProviderClient:
         )
 
 
-def _simulate_response(prompt: str, default_response: str) -> str:
-    """Resposta contextual a partir do prompt (que inclui o histórico)."""
+def _simulate_response(
+    prompt: str, default_response: str, system_prompt: str | None = None
+) -> str:
+    """Resposta contextual a partir do prompt (que inclui o histórico).
+
+    O ``system_prompt`` é consultado só para o perfil: é por ele que o nome do
+    usuário chega ao provedor (``ConversationManager._build_prompt``). Ignorá-lo
+    fazia o dublê "esquecer" o nome que o app realmente envia ao modelo.
+    """
     prompt_lower = prompt.lower()
+    profile_name = None
+    if system_prompt:
+        profile_match = re.search(r"nome:\s*([^;,\n]+)", system_prompt)
+        if profile_match:
+            profile_name = profile_match.group(1).strip()
 
     name_query_patterns = [
         "qual é meu nome",
@@ -115,14 +127,30 @@ def _simulate_response(prompt: str, default_response: str) -> str:
     )
     user_name = name_match.group(1) if name_match else None
 
-    for nome in ("João", "Maria", "Carlos", "Ana", "Pedro", "Eva"):
-        if nome in prompt:
-            return f"Olá {nome}! Como posso ajudar você hoje?"
-
     if is_name_query and user_name:
         return f"Seu nome é {user_name}."
+    if is_name_query and profile_name:
+        return f"Olá {profile_name}! Como posso ajudar você hoje?"
     if is_name_query:
         return "Não tenho acesso a essa informação. Não sei seu nome."
+    # A mensagem que informa o nome recebe uma saudação com esse nome. Isto
+    # vale só para a mensagem atual: o perfil lembrado não pode trocar a
+    # resposta de uma pergunta comum.
+    if user_name:
+        return f"Olá {user_name}! Como posso ajudar você hoje?"
+    if profile_name and any(
+        termo in prompt_lower
+        for termo in (
+            "preferência",
+            "preferencia",
+            "perfil",
+            "profile",
+            "sobre mim",
+            "quem sou",
+            "meus dados",
+        )
+    ):
+        return f"Olá {profile_name}! Como posso ajudar você hoje?"
 
     if "Python" in prompt:
         return "Python é uma linguagem de programação versátil e popular."

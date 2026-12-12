@@ -72,10 +72,11 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command:
-      "python -m uvicorn tests.api_fixtures:create_test_app --factory --host 127.0.0.1 --port 8001",
+    // Aquece os embeddings antes de abrir a porta e reinicia o app de verdade
+    // quando o teste MS-20 cria o arquivo de controle.
+    command: "python tests/e2e_server.py",
     url: "http://127.0.0.1:8001/api/sessions",
     reuseExistingServer: !process.env.CI,
-    timeout: 60000,
+    timeout: 180000,
   },
 });
