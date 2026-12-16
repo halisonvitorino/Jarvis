@@ -90,6 +90,15 @@ def test_tecla_invalida(tmp_path: Path, backend) -> None:
         input_control.hotkey(["ctrl; rm"], policy)
 
 
+def test_dispatch_recusa_click_sem_coordenadas(tmp_path: Path, backend) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ValueError):
+        input_control.dispatch("click", {}, policy)
+
+    assert backend.calls == []
+
+
 def test_dispatch_recusa_acao_desconhecida(tmp_path: Path, backend) -> None:
     policy = _policy(tmp_path)
 

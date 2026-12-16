@@ -26,6 +26,12 @@ class _FakeResponse:
         return None
 
 
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    """Evita rede nos testes: todo host resolve para um IP público."""
+    monkeypatch.setattr(browser, "_host_addresses", lambda host: {"93.184.216.34"})
+
+
 def _policy(tmp_path: Path, **overrides) -> SafetyPolicy:
     values = {
         "automation_enabled": True,
@@ -85,3 +91,43 @@ def test_recusa_nome_com_diretorio(tmp_path: Path) -> None:
             _policy(tmp_path),
             opener=lambda url, timeout=30: _FakeResponse([b"a"]),
         )
+
+
+def test_recusa_host_local(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(browser, "_host_addresses", lambda host: {"127.0.0.1"})
+
+    with pytest.raises(ValueError):
+        browser.download_file(
+            "http://example.com/a.txt",
+            "a.txt",
+            _policy(tmp_path),
+            opener=lambda url, timeout=30: _FakeResponse([b"a"]),
+        )
+
+
+def test_recusa_host_privado(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(browser, "_host_addresses", lambda host: {"192.168.0.10"})
+
+    with pytest.raises(ValueError):
+        browser.download_file(
+            "http://example.com/a.txt",
+            "a.txt",
+            _policy(tmp_path),
+            opener=lambda url, timeout=30: _FakeResponse([b"a"]),
+        )
+
+
+def test_recusa_download_que_sobrescreve(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+    (tmp_path / "auto").mkdir()
+    (tmp_path / "auto" / "a.txt").write_text("antigo", encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        browser.download_file(
+            "https://example.com/a.txt",
+            "a.txt",
+            policy,
+            opener=lambda url, timeout=30: _FakeResponse([b"novo"]),
+        )
+
+    assert (tmp_path / "auto" / "a.txt").read_text(encoding="utf-8") == "antigo"

@@ -12,16 +12,14 @@ import os
 import shutil
 import signal
 import subprocess
-from pathlib import Path
 from typing import Any, Callable
 
-from jarvis.automation.safety import (
-    CapabilityUnavailable,
-    SafetyPolicy,
-)
+from jarvis.automation.safety import CapabilityUnavailable, SafetyPolicy
 
 
-def _tasklist(run: Callable[..., subprocess.CompletedProcess[str]]) -> list[dict[str, Any]]:
+def _tasklist(
+    run: Callable[..., subprocess.CompletedProcess[str]],
+) -> list[dict[str, Any]]:
     result = run(
         ["tasklist", "/FO", "CSV", "/NH"],
         capture_output=True,
@@ -82,6 +80,31 @@ def list_processes(
     return processes[:limit]
 
 
+#: Extensões que o Windows executa direto. Um arquivo sem extensão no
+#: ``PATH`` (por exemplo o ``notepad`` do Git Bash) não é um binário Win32.
+_WINDOWS_EXECUTABLE_EXTS = (".exe", ".com", ".bat", ".cmd")
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _find_executable(name: str) -> str | None:
+    """Localiza o binário real do programa no ``PATH``.
+
+    No Windows a busca considera apenas as extensões executáveis. Sem isso,
+    ``shutil.which`` devolve primeiro um arquivo sem extensão (como o
+    ``notepad`` do Git Bash), e o ``Popen`` falha com ``WinError 193``.
+    """
+    if not _is_windows():
+        return shutil.which(name)
+    for extension in _WINDOWS_EXECUTABLE_EXTS:
+        found = shutil.which(name + extension)
+        if found:
+            return found
+    return None
+
+
 def open_program(
     program: str,
     policy: SafetyPolicy,
@@ -92,17 +115,40 @@ def open_program(
     """Abre um programa permitido e devolve o PID."""
     policy.ensure_enabled()
     name = policy.ensure_program(program)
-    executable = shutil.which(name) or shutil.which(program.strip())
+    executable = _find_executable(name)
     if executable is None:
-        raise CapabilityUnavailable(f"Programa não encontrado: {program}")
-    command = [executable, *(args or [])]
+        raise CapabilityUnavailable(f"Programa não encontrado: {name}")
     try:
-        process = launcher(command)
+        process = launcher([executable, *(args or [])])
     except OSError as exc:
         raise CapabilityUnavailable(f"Não foi possível abrir o programa: {name}") from exc
     pid = int(getattr(process, "pid", 0) or 0)
     policy.log("processes.open", f"{name} pid={pid}")
     return {"action": "open", "program": name, "pid": pid}
+
+
+def _process_exists(
+    pid: int, run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+) -> bool:
+    """Diz se o PID ainda está na lista de processos do Windows."""
+    result = run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    return str(pid) in result.stdout
+
+
+def _refuse_protected(pid: int) -> None:
+    """Recusa o próprio JARVIS, o processo pai e os PIDs do núcleo."""
+    if pid == os.getpid():
+        raise ValueError("O JARVIS não pode fechar o próprio processo.")
+    if pid == os.getppid():
+        raise ValueError("O JARVIS não pode fechar o processo que o iniciou.")
+    if os.name == "nt" and pid <= 4:
+        raise ValueError("O PID pertence ao núcleo do Windows.")
 
 
 def close_program(
@@ -112,11 +158,17 @@ def close_program(
     confirm: bool = False,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
-    """Fecha um processo. Exige confirmação."""
+    """Fecha um processo. Exige confirmação.
+
+    Raises:
+        ValueError: PID inválido ou protegido.
+        CapabilityUnavailable: O sistema não fechou o processo.
+    """
     policy.ensure_enabled()
     policy.ensure_confirmation(confirm)
     if pid <= 0:
         raise ValueError("O PID deve ser maior que zero.")
+    _refuse_protected(pid)
 
     if os.name == "nt":
         result = run(
@@ -126,7 +178,7 @@ def close_program(
             timeout=15,
             check=False,
         )
-        if result.returncode != 0:
+        if result.returncode != 0 and _process_exists(pid, run):
             raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.")
     else:
         try:
@@ -136,9 +188,3 @@ def close_program(
 
     policy.log("processes.close", f"pid={pid}", level="WARNING")
     return {"action": "close", "pid": pid}
-
-
-def program_path(program: str) -> Path | None:
-    """Devolve o caminho do executável, se existir no PATH."""
-    found = shutil.which(program.strip())
-    return Path(found) if found else None

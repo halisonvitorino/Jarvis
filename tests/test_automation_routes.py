@@ -100,6 +100,17 @@ def test_controle_de_entrada_desligado_da_403(tmp_path: Path) -> None:
     assert resposta.json()["error"] == "input_disabled"
 
 
+def test_clique_sem_coordenadas_da_422(tmp_path: Path) -> None:
+    client = _client(
+        tmp_path, automation_enabled=True, automation_input_enabled=True
+    )
+
+    resposta = client.post("/api/automation/input", json={"action": "click"})
+
+    assert resposta.status_code == 422
+    assert resposta.json()["error"] == "invalid_request"
+
+
 def test_janela_com_backend_falso(tmp_path: Path, monkeypatch) -> None:
     from jarvis.automation import windows
 

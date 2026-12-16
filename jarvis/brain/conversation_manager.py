@@ -38,6 +38,8 @@ MAX_CONTEXT_MESSAGES = 20
 MAX_COMPLETED_REQUESTS = 1000
 #: Teto de locks por sessão mantidos em memória (Q-03).
 MAX_SESSION_LOCKS = 512
+#: Rótulo do provedor usado quando a resposta veio de um comando de automação.
+AUTOMATION_PROVIDER = "automation"
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -126,6 +128,9 @@ class ConversationManager:
     settings: object = field(default_factory=get_settings)
     memory_manager: MemoryManager | None = None
     registry: ProviderRegistry | None = None
+    #: Interpretador de comandos de automação (Fase 5). Opcional: sem ele o
+    #: chat só conversa.
+    command_handler: Any | None = None
     model_router: ModelRouter = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
@@ -432,11 +437,16 @@ class ConversationManager:
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug("Falha ao extrair perfil da mensagem: %s", exc)
 
+        model = (
+            AUTOMATION_PROVIDER
+            if used_provider == AUTOMATION_PROVIDER
+            else self.model_router.resolve_model(used_provider)
+        )
         result = {
             "session_id": session_id,
             "title": session.title,
             "response": response,
-            "model": self.model_router.resolve_model(used_provider),
+            "model": model,
         }
         if request_key is not None:
             with self._completed_requests_lock:
@@ -463,6 +473,23 @@ class ConversationManager:
             )
         return dict(previous_result)
 
+    def _automation_reply(self, session_key: str, message: str) -> str | None:
+        """Resposta de um comando de automação, ou ``None`` para o provedor.
+
+        Falha do interpretador nunca derruba o turno: o texto segue para o
+        modelo, como antes.
+        """
+        if self.command_handler is None:
+            return None
+        try:
+            return self.command_handler.handle(session_key, message)
+        except Exception as exc:  # noqa: BLE001 - automação é opcional
+            logger.warning(
+                "Comando de automação falhou (%s); seguindo com o modelo.",
+                type(exc).__name__,
+            )
+            return None
+
     def chat(
         self,
         session_id: str,
@@ -478,6 +505,17 @@ class ConversationManager:
             cached_result = self._cached_turn(request_key, message)
             if cached_result is not None:
                 return cached_result
+
+            command_reply = self._automation_reply(session_key, message)
+            if command_reply is not None:
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    message,
+                    command_reply,
+                    AUTOMATION_PROVIDER,
+                    request_key,
+                )
 
             prompt, system_prompt = self._build_prompt(session_key, message)
             provider = self.settings.default_provider
@@ -618,6 +656,22 @@ class ConversationManager:
             if cached_result is not None:
                 yield {"type": "delta", "text": cached_result.get("response", "")}
                 yield {"type": "done", "result": cached_result}
+                return
+
+            command_reply = self._automation_reply(session_key, message)
+            if command_reply is not None:
+                yield {"type": "delta", "text": command_reply}
+                yield {
+                    "type": "done",
+                    "result": self._finalize_turn(
+                        session_id,
+                        session_key,
+                        message,
+                        command_reply,
+                        AUTOMATION_PROVIDER,
+                        request_key,
+                    ),
+                }
                 return
 
             prompt, system_prompt = self._build_prompt(session_key, message)

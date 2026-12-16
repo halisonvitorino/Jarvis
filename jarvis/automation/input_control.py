@@ -8,7 +8,7 @@ funcional. O controle exige ``JARVIS_AUTOMATION_INPUT_ENABLED=true``.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable
+from typing import Any
 
 from jarvis.automation.safety import CapabilityUnavailable, SafetyPolicy
 
@@ -28,14 +28,17 @@ def _backend() -> Any:
     return pyautogui
 
 
-def _point(x: int, y: int) -> tuple[int, int]:
+def _point(x: int | None, y: int | None) -> tuple[int, int]:
+    """Valida as coordenadas. ``None`` evita clique acidental em (0, 0)."""
+    if x is None or y is None:
+        raise ValueError("Informe as coordenadas x e y.")
     if not (0 <= x <= 100_000 and 0 <= y <= 100_000):
         raise ValueError("As coordenadas estão fora do intervalo aceito.")
     return x, y
 
 
 def move_mouse(
-    x: int, y: int, policy: SafetyPolicy, *, duration: float = 0.2
+    x: int | None, y: int | None, policy: SafetyPolicy, *, duration: float = 0.2
 ) -> dict[str, Any]:
     """Move o cursor para as coordenadas."""
     policy.ensure_enabled(input_control=True)
@@ -48,7 +51,7 @@ def move_mouse(
 
 
 def click(
-    x: int, y: int, policy: SafetyPolicy, *, clicks: int = 1
+    x: int | None, y: int | None, policy: SafetyPolicy, *, clicks: int = 1
 ) -> dict[str, Any]:
     """Clica nas coordenadas."""
     policy.ensure_enabled(input_control=True)
@@ -93,25 +96,23 @@ def scroll(amount: int, policy: SafetyPolicy) -> dict[str, Any]:
     return {"action": "scroll", "amount": amount}
 
 
-def dispatch(action: str, payload: dict[str, Any], policy: SafetyPolicy) -> dict[str, Any]:
+def dispatch(
+    action: str, payload: dict[str, Any], policy: SafetyPolicy
+) -> dict[str, Any]:
     """Executa uma ação de entrada a partir do corpo HTTP."""
     if action == "move":
-        return move_mouse(int(payload["x"]), int(payload["y"]), policy)
+        return move_mouse(payload.get("x"), payload.get("y"), policy)
     if action == "click":
         return click(
-            int(payload["x"]), int(payload["y"]), policy, clicks=int(payload.get("clicks", 1))
+            payload.get("x"),
+            payload.get("y"),
+            policy,
+            clicks=int(payload.get("clicks") or 1),
         )
     if action == "type":
-        return type_text(str(payload["text"]), policy)
+        return type_text(str(payload.get("text") or ""), policy)
     if action == "hotkey":
-        return hotkey([str(item) for item in payload["keys"]], policy)
+        return hotkey([str(item) for item in payload.get("keys") or []], policy)
     if action == "scroll":
-        return scroll(int(payload["amount"]), policy)
+        return scroll(int(payload.get("amount") or 0), policy)
     raise ValueError(f"Ação de entrada desconhecida: {action}")
-
-
-def set_backend(backend: Callable[[], Any] | None) -> None:
-    """Troca o backend. Usado pelos testes."""
-    global _backend
-    if backend is not None:
-        _backend = backend  # type: ignore[assignment]

@@ -1,7 +1,8 @@
 """Criação, movimentação, renomeação e exclusão de arquivos.
 
 Todas as operações ficam dentro das pastas permitidas por
-``JARVIS_AUTOMATION_ALLOWED_DIRS``. A exclusão exige confirmação.
+``JARVIS_AUTOMATION_ALLOWED_DIRS``. A exclusão e a sobrescrita exigem
+confirmação.
 """
 
 from __future__ import annotations
@@ -13,13 +14,20 @@ from jarvis.automation.safety import SafetyPolicy
 
 
 def create_file(
-    path: str, content: str, policy: SafetyPolicy, *, overwrite: bool = False
+    path: str,
+    content: str,
+    policy: SafetyPolicy,
+    *,
+    overwrite: bool = False,
+    confirm: bool = False,
 ) -> dict[str, Any]:
     """Cria um arquivo de texto dentro das pastas permitidas."""
     policy.ensure_enabled()
     target = policy.resolve_path(path)
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"O arquivo já existe: {target.name}")
+    if target.exists():
+        if not overwrite:
+            raise FileExistsError(f"O arquivo já existe: {target.name}")
+        policy.ensure_confirmation(confirm)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     policy.log("files.create", str(target))
@@ -58,7 +66,9 @@ def rename_path(source: str, name: str, policy: SafetyPolicy) -> dict[str, Any]:
     return {"action": "rename", "path": str(target)}
 
 
-def delete_path(path: str, policy: SafetyPolicy, *, confirm: bool = False) -> dict[str, Any]:
+def delete_path(
+    path: str, policy: SafetyPolicy, *, confirm: bool = False
+) -> dict[str, Any]:
     """Exclui um arquivo ou pasta vazia. Exige confirmação."""
     policy.ensure_enabled()
     policy.ensure_confirmation(confirm)
@@ -82,8 +92,11 @@ def list_directory(path: str, policy: SafetyPolicy) -> dict[str, Any]:
     if not target.is_dir():
         raise NotADirectoryError(f"O caminho não é uma pasta: {target.name}")
     entries = [
-        {"name": item.name, "is_dir": item.is_dir(), "size": item.stat().st_size}
+        {
+            "name": item.name,
+            "is_dir": item.is_dir(),
+            "size": item.stat().st_size if item.is_file() else 0,
+        }
         for item in sorted(target.iterdir())
     ]
     return {"path": str(target), "entries": entries}
-

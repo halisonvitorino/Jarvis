@@ -59,9 +59,18 @@ npm run build
 O build gera `.output/` (cliente em `.output/public/`, servidor Nitro). A API
 serve o painel a partir de `jarvis/ui/static/` (que também está versionado):
 após o build, copie os assets de `.output/public/` para `jarvis/ui/static/`.
-Em desenvolvimento, rode `npm run dev` em outra porta do loopback.
+Em desenvolvimento, use um comando só a partir da raiz do projeto:
 
-As URLs do backend vêm de variáveis de build (nunca literais no código):
+```bash
+python scripts/start_dev.py
+```
+
+Ele sobe a API em `127.0.0.1:8001` e o frontend em `127.0.0.1:8080`.
+O frontend lê `jarvis/ui/tanstack/.env.development` (versionado), que já
+aponta para a API — nenhum ajuste de URL é necessário. Pare com Ctrl+C.
+
+As URLs do backend vêm de variáveis de build (nunca literais no código).
+Em desenvolvimento, `.env.development` define os valores de 8001:
 
 | Variável          | Padrão                          | Uso                                  |
 | ----------------- | ------------------------------- | ------------------------------------ |
@@ -122,7 +131,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_AUTOMATION_INPUT_ENABLED` | `false`  | Liga mouse, teclado e atalhos                      |
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true` | Exige confirmação em ação destrutiva      |
 | `JARVIS_AUTOMATION_ALLOWED_DIRS` | `data/automation` | Pastas permitidas, separadas por vírgula     |
-| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS` | `notepad,calc,mspaint` | Programas permitidos                |
+| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS` | `notepad,calc,mspaint` | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
 | `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES` | `10485760` | Limite de cada download                 |
 
 ## Controle do computador

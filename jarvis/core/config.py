@@ -52,6 +52,10 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         validate_default=True,
+        # As listas chegam como texto separado por vírgula. Sem isto, o
+        # pydantic-settings tenta JSON antes do validador e a inicialização
+        # falha com "Expecting value".
+        enable_decoding=False,
     )
 
     app_name: str = "JARVIS"
@@ -81,6 +85,8 @@ class Settings(BaseSettings):
     nvidia_base_url: str = Field(default="https://integrate.api.nvidia.com/v1")
     nvidia_api_key: str = Field(default="")
     nvidia_model: str = Field(default="nvidia/nemotron-3-ultra-550b-a55b")
+    #: Modelo multimodal da NVIDIA. Vazio desliga a visão nesse provedor.
+    nvidia_vision_model: str = Field(default="")
 
     default_provider: str = Field(default="gemini")
 

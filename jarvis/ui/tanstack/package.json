@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "postbuild": "node scripts/copy-static.mjs",
     "build:dev": "vite build --mode development",
+    "postbuild:dev": "node scripts/copy-static.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",

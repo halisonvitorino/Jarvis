@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from jarvis.automation.safety import (
+    PROJECT_ROOT,
     AutomationDisabled,
     ConfirmationRequired,
     PathNotAllowed,
@@ -53,6 +54,16 @@ def test_caminho_dentro_da_pasta_permitida(tmp_path: Path) -> None:
     resolved = policy.resolve_path("nota.txt")
 
     assert resolved == (tmp_path / "auto" / "nota.txt").resolve()
+
+
+def test_caminho_relativo_com_a_pasta_nao_duplica(tmp_path: Path) -> None:
+    policy = SafetyPolicy(
+        _settings(tmp_path, automation_allowed_dirs=[Path("data/automation")])
+    )
+
+    resolved = policy.resolve_path("data/automation/nota.txt")
+
+    assert resolved == (PROJECT_ROOT / "data" / "automation" / "nota.txt").resolve()
 
 
 def test_caminho_fora_da_pasta_permitida(tmp_path: Path) -> None:

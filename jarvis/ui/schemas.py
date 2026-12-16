@@ -96,8 +96,9 @@ class AutomationInputRequest(BaseModel):
     """Ação de mouse, teclado ou atalho."""
 
     action: str = Field(min_length=1, max_length=16)
-    x: int = Field(default=0, ge=0, le=100_000)
-    y: int = Field(default=0, ge=0, le=100_000)
+    # Sem padrão em x e y: evita clique acidental em (0, 0).
+    x: int | None = Field(default=None, ge=0, le=100_000)
+    y: int | None = Field(default=None, ge=0, le=100_000)
     clicks: int = Field(default=1, ge=1, le=3)
     text: str = Field(default="", max_length=4000)
     keys: list[str] = Field(default_factory=list, max_length=4)

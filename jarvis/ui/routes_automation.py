@@ -3,11 +3,18 @@
 As rotas existem sempre. Quando ``JARVIS_AUTOMATION_ENABLED`` está desligada,
 elas devolvem 403 com ``automation_disabled``. Cada rota aplica a política de
 ``jarvis.automation.safety`` e grava um evento em ``system_events``.
+
+Os erros de domínio viram respostas estáveis:
+
+- ``AutomationDisabled`` e ``InputDisabled``: 403.
+- ``ConfirmationRequired``: 400.
+- ``PathNotAllowed`` e ``ProgramNotAllowed``: 422.
+- ``CapabilityUnavailable``: 503.
 """
 
 from __future__ import annotations
 
-import sqlite3
+from typing import Any, Callable
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -45,19 +52,83 @@ _ERROR_STATUS = {
     CapabilityUnavailable.code: 503,
 }
 
+#: Erros de arquivo que são culpa do pedido, não falha do sistema.
+_FILE_ERRORS = (
+    FileExistsError,
+    FileNotFoundError,
+    IsADirectoryError,
+    NotADirectoryError,
+)
 
-def _error(exc: AutomationError) -> JSONResponse:
-    status = _ERROR_STATUS.get(exc.code, 400)
+
+def _json(status_code: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(
-        status_code=status,
-        content={"error": exc.code, "message": str(exc)},
+        status_code=status_code, content={"error": code, "message": message}
     )
 
 
-def _value_error(exc: ValueError) -> JSONResponse:
-    return JSONResponse(
-        status_code=422, content={"error": "invalid_request", "message": str(exc)}
-    )
+def _call(action: Callable[[], Any]) -> Any:
+    """Executa a ação e converte as exceções conhecidas em resposta HTTP."""
+    try:
+        return action()
+    except AutomationError as exc:
+        return _json(_ERROR_STATUS.get(exc.code, 400), exc.code, str(exc))
+    except _FILE_ERRORS as exc:
+        return _json(422, "file_error", str(exc))
+    except (ValueError, TypeError) as exc:
+        return _json(422, "invalid_request", str(exc))
+    except OSError as exc:
+        logger.warning("Falha na automação (%s).", type(exc).__name__)
+        return _json(503, "capability_unavailable", str(exc))
+
+
+def _file_action(payload: AutomationFileRequest, policy: SafetyPolicy) -> Any:
+    if payload.action == "create":
+        return files.create_file(
+            payload.path,
+            payload.content,
+            policy,
+            overwrite=payload.overwrite,
+            confirm=payload.confirm,
+        )
+    if payload.action == "move":
+        if not payload.destination:
+            raise ValueError("Informe o destino da movimentação.")
+        return files.move_path(payload.path, payload.destination, policy)
+    if payload.action == "rename":
+        if not payload.name:
+            raise ValueError("Informe o nome novo.")
+        return files.rename_path(payload.path, payload.name, policy)
+    if payload.action == "delete":
+        return files.delete_path(payload.path, policy, confirm=payload.confirm)
+    if payload.action == "list":
+        return files.list_directory(payload.path, policy)
+    raise ValueError(f"Ação de arquivo desconhecida: {payload.action}")
+
+
+def _window_action(payload: AutomationWindowRequest, policy: SafetyPolicy) -> Any:
+    if payload.action == "focus":
+        return windows.focus_window(payload.id, policy)
+    if payload.action == "move":
+        return windows.move_window(
+            payload.id,
+            payload.x,
+            payload.y,
+            payload.width,
+            payload.height,
+            policy,
+        )
+    raise ValueError(f"Ação de janela desconhecida: {payload.action}")
+
+
+def _browser_action(payload: AutomationBrowserRequest, policy: SafetyPolicy) -> Any:
+    if payload.action == "open":
+        return browser.open_site(payload.url, policy)
+    if payload.action == "download":
+        if not payload.filename:
+            raise ValueError("Informe o nome do arquivo.")
+        return browser.download_file(payload.url, payload.filename, policy)
+    raise ValueError(f"Ação de navegador desconhecida: {payload.action}")
 
 
 def build_automation_router(settings: Settings) -> APIRouter:
@@ -77,126 +148,43 @@ def build_automation_router(settings: Settings) -> APIRouter:
         }
 
     @router.get("/processes")
-    def list_processes() -> object:
-        try:
+    def list_processes() -> Any:
+        def run() -> dict[str, object]:
             policy.ensure_enabled()
             return {"processes": processes.list_processes()}
-        except AutomationError as exc:
-            return _error(exc)
-        except (OSError, sqlite3.Error) as exc:
-            logger.exception("Falha ao listar processos.")
-            return JSONResponse(
-                status_code=503,
-                content={"error": "capability_unavailable", "message": str(exc)},
-            )
+
+        return _call(run)
 
     @router.post("/processes/open")
-    def open_process(payload: AutomationProcessOpenRequest) -> object:
-        try:
-            return processes.open_program(
-                payload.program, policy, args=payload.args
-            )
-        except AutomationError as exc:
-            return _error(exc)
-        except ValueError as exc:
-            return _value_error(exc)
+    def open_process(payload: AutomationProcessOpenRequest) -> Any:
+        return _call(lambda: processes.open_program(payload.program, policy, args=payload.args))
 
     @router.post("/processes/close")
-    def close_process(payload: AutomationProcessCloseRequest) -> object:
-        try:
-            return processes.close_program(
-                payload.pid, policy, confirm=payload.confirm
-            )
-        except AutomationError as exc:
-            return _error(exc)
-        except ValueError as exc:
-            return _value_error(exc)
+    def close_process(payload: AutomationProcessCloseRequest) -> Any:
+        return _call(
+            lambda: processes.close_program(payload.pid, policy, confirm=payload.confirm)
+        )
 
     @router.post("/files")
-    def file_action(payload: AutomationFileRequest) -> object:
-        try:
-            if payload.action == "create":
-                return files.create_file(
-                    payload.path,
-                    payload.content,
-                    policy,
-                    overwrite=payload.overwrite,
-                )
-            if payload.action == "move":
-                if not payload.destination:
-                    raise ValueError("Informe o destino da movimentação.")
-                return files.move_path(payload.path, payload.destination, policy)
-            if payload.action == "rename":
-                if not payload.name:
-                    raise ValueError("Informe o nome novo.")
-                return files.rename_path(payload.path, payload.name, policy)
-            if payload.action == "delete":
-                return files.delete_path(payload.path, policy, confirm=payload.confirm)
-            if payload.action == "list":
-                return files.list_directory(payload.path, policy)
-            raise ValueError(f"Ação de arquivo desconhecida: {payload.action}")
-        except AutomationError as exc:
-            return _error(exc)
-        except (OSError, ValueError) as exc:
-            return _value_error(exc) if isinstance(exc, ValueError) else JSONResponse(
-                status_code=422, content={"error": "file_error", "message": str(exc)}
-            )
+    def file_action(payload: AutomationFileRequest) -> Any:
+        return _call(lambda: _file_action(payload, policy))
 
     @router.get("/windows")
-    def list_windows() -> object:
-        try:
-            return windows.list_windows(policy)
-        except AutomationError as exc:
-            return _error(exc)
+    def list_windows() -> Any:
+        return _call(lambda: windows.list_windows(policy))
 
     @router.post("/windows")
-    def window_action(payload: AutomationWindowRequest) -> object:
-        try:
-            if payload.action == "focus":
-                return windows.focus_window(payload.id, policy)
-            if payload.action == "move":
-                return windows.move_window(
-                    payload.id,
-                    payload.x,
-                    payload.y,
-                    payload.width,
-                    payload.height,
-                    policy,
-                )
-            raise ValueError(f"Ação de janela desconhecida: {payload.action}")
-        except AutomationError as exc:
-            return _error(exc)
-        except ValueError as exc:
-            return _value_error(exc)
+    def window_action(payload: AutomationWindowRequest) -> Any:
+        return _call(lambda: _window_action(payload, policy))
 
     @router.post("/input")
-    def input_action(payload: AutomationInputRequest) -> object:
-        try:
-            return input_control.dispatch(payload.action, payload.model_dump(), policy)
-        except AutomationError as exc:
-            return _error(exc)
-        except (ValueError, TypeError) as exc:
-            return _value_error(ValueError(str(exc)))
+    def input_action(payload: AutomationInputRequest) -> Any:
+        return _call(
+            lambda: input_control.dispatch(payload.action, payload.model_dump(), policy)
+        )
 
     @router.post("/browser")
-    def browser_action(payload: AutomationBrowserRequest) -> object:
-        try:
-            if payload.action == "open":
-                return browser.open_site(payload.url, policy)
-            if payload.action == "download":
-                if not payload.filename:
-                    raise ValueError("Informe o nome do arquivo.")
-                return browser.download_file(payload.url, payload.filename, policy)
-            raise ValueError(f"Ação de navegador desconhecida: {payload.action}")
-        except AutomationError as exc:
-            return _error(exc)
-        except ValueError as exc:
-            return _value_error(exc)
-        except OSError as exc:
-            logger.warning("Falha no navegador (%s).", type(exc).__name__)
-            return JSONResponse(
-                status_code=503,
-                content={"error": "capability_unavailable", "message": str(exc)},
-            )
+    def browser_action(payload: AutomationBrowserRequest) -> Any:
+        return _call(lambda: _browser_action(payload, policy))
 
     return router

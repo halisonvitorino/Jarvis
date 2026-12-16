@@ -41,7 +41,10 @@ def test_cria_arquivo_sem_sobrescrever(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         files.create_file("nota.txt", "dois", policy)
 
-    files.create_file("nota.txt", "dois", policy, overwrite=True)
+    with pytest.raises(ConfirmationRequired):
+        files.create_file("nota.txt", "dois", policy, overwrite=True)
+
+    files.create_file("nota.txt", "dois", policy, overwrite=True, confirm=True)
     assert (tmp_path / "auto" / "nota.txt").read_text(encoding="utf-8") == "dois"
 
 

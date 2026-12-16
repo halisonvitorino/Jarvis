@@ -4,7 +4,7 @@ Toda ação da Fase 5 passa por esta camada. Ela aplica quatro regras:
 
 1. A automação precisa estar ligada em ``JARVIS_AUTOMATION_ENABLED``.
 2. A troca de arquivos fica restrita às pastas permitidas.
-3. Programas precisam estar na lista permitida.
+3. Programas precisam estar na lista permitida e não podem trazer caminho.
 4. Ações destrutivas exigem confirmação explícita.
 
 Cada ação é registrada em ``system_events`` e no log da aplicação.
@@ -23,15 +23,6 @@ from jarvis.database.connection import connect
 from jarvis.database.events import record_event
 
 logger = get_logger(__name__)
-
-#: Ações de arquivo aceitas pela API.
-FILE_ACTIONS = frozenset({"create", "move", "rename", "delete"})
-#: Ações de entrada aceitas pela API.
-INPUT_ACTIONS = frozenset({"move", "click", "type", "hotkey", "scroll"})
-#: Ações de janela aceitas pela API.
-WINDOW_ACTIONS = frozenset({"focus", "move"})
-#: Ações de navegador aceitas pela API.
-BROWSER_ACTIONS = frozenset({"open", "download"})
 
 
 class AutomationError(Exception):
@@ -65,9 +56,32 @@ class PathNotAllowed(AutomationError):
 
 
 class ProgramNotAllowed(AutomationError):
-    """O programa não está na lista permitida."""
+    """O programa não está na lista permitida ou traz um caminho."""
 
     code = "program_not_allowed"
+
+
+#: Apelidos em português (e nomes comuns) para o executável da lista.
+PROGRAM_ALIASES = {
+    "calculadora": "calc",
+    "bloco de notas": "notepad",
+    "bloco de nota": "notepad",
+    "notas": "notepad",
+    "editor de texto": "notepad",
+    "paint": "mspaint",
+    "explorador": "explorer",
+    "explorador de arquivos": "explorer",
+    "gerenciador de tarefas": "taskmgr",
+    "painel de controle": "control",
+    "word": "winword",
+    "excel": "excel",
+    "powerpoint": "powerpnt",
+    "visual studio code": "code",
+    "vscode": "code",
+    "navegador edge": "msedge",
+    "edge": "msedge",
+    "chrome": "chrome",
+}
 
 
 class CapabilityUnavailable(AutomationError):
@@ -116,32 +130,54 @@ class SafetyPolicy:
         bases = self.allowed_dirs()
         if not bases:
             raise PathNotAllowed("Nenhuma pasta de automação está permitida.")
-        raw = Path(text)
-        # Caminho relativo = dentro da primeira pasta permitida.
-        candidate = raw.resolve() if raw.is_absolute() else (bases[0] / raw).resolve()
+        try:
+            raw = Path(text)
+            if raw.is_absolute():
+                candidate = raw.resolve()
+            else:
+                # Caminho relativo já ancorado na raiz do projeto: usa como
+                # está quando cai dentro de uma pasta permitida. Assim
+                # ``data/automation/nota.txt`` não duplica a pasta.
+                from_root = (PROJECT_ROOT / raw).resolve()
+                if any(from_root == base or base in from_root.parents for base in bases):
+                    candidate = from_root
+                # Caminho relativo simples = dentro da primeira pasta permitida.
+                else:
+                    candidate = (bases[0] / raw).resolve()
+        except (OSError, ValueError) as exc:
+            raise PathNotAllowed("O caminho informado não é válido.") from exc
 
-        for base in bases:
-            if candidate == base or base in candidate.parents:
-                return candidate
+        if any(candidate == base or base in candidate.parents for base in bases):
+            return candidate
         raise PathNotAllowed(
             "O caminho está fora das pastas permitidas: "
-            + ", ".join(str(item) for item in self.allowed_dirs())
+            + ", ".join(str(item) for item in bases)
         )
 
     def ensure_program(self, program: str) -> str:
         """Recusa programas fora da lista permitida.
 
+        O nome não pode trazer diretório. Assim, um pedido com caminho não
+        executa um binário que não está no ``PATH``.
+
         Raises:
-            ProgramNotAllowed: Nome vazio ou fora da lista.
+            ProgramNotAllowed: Nome vazio, com separador ou fora da lista.
         """
-        name = Path(program.strip()).name.lower()
-        if name.endswith(".exe"):
-            name = name[:-4]
-        allowed = {item.lower().removesuffix(".exe") for item in self.settings.automation_allowed_programs}
-        if not name or name not in allowed:
+        text = program.strip()
+        if not text or "/" in text or "\\" in text:
             raise ProgramNotAllowed(
-                f"Programa '{program}' não permitido. Permitidos: "
-                + ", ".join(sorted(allowed))
+                f"Programa '{program}' não permitido. Informe só o nome do programa."
+            )
+        name = text.lower().removesuffix(".exe")
+        name = PROGRAM_ALIASES.get(name, name)
+        allowed = {
+            item.strip().lower().removesuffix(".exe")
+            for item in self.settings.automation_allowed_programs
+        }
+        if name not in allowed:
+            raise ProgramNotAllowed(
+                f"Programa '{program}' não permitido. "
+                "Permitidos: " + ", ".join(sorted(allowed)) + "."
             )
         return name
 
@@ -152,4 +188,7 @@ class SafetyPolicy:
             with connect(self.settings.database_path) as connection:
                 record_event(connection, level, f"automation.{action}", detail)
         except (JarvisError, sqlite3.Error, OSError) as exc:  # banco é melhor esforço
-            logger.warning("Não foi possível registrar o evento de automação (%s).", type(exc).__name__)
+            logger.warning(
+                "Não foi possível registrar o evento de automação (%s).",
+                type(exc).__name__,
+            )

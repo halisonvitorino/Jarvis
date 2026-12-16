@@ -88,6 +88,7 @@ def build_default_registry(settings: Any) -> ProviderRegistry:
             base_url=settings.nvidia_base_url,
             model=settings.nvidia_model,
             timeout=timeout,
+            vision_model=getattr(settings, "nvidia_vision_model", ""),
         ),
         error_type=NvidiaError,
         model=settings.nvidia_model,

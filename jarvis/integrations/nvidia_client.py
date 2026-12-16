@@ -1,6 +1,7 @@
 """Cliente para integração com a API da NVIDIA NIM (formato compatível com OpenAI)."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 from typing import Any
@@ -12,6 +13,7 @@ from jarvis.integrations.ai_client import (
     AIClient,
     AIClientError,
     NonRetryableError,
+    UnsupportedModalityError,
     describe_http_failure,
     is_non_retryable_status,
     iter_sse_payloads,
@@ -35,10 +37,13 @@ class NvidiaClient(AIClient):
         base_url: str | None = None,
         model: str | None = None,
         timeout: float = 60.0,
+        vision_model: str | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("JARVIS_NVIDIA_API_KEY", "") or os.getenv("NVIDIA_API_KEY", "")
         self.base_url = (base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
         self.model = model or "nvidia/nemotron-3-ultra-550b-a55b"
+        #: Modelo multimodal. Vazio usa o modelo de texto.
+        self.vision_model = vision_model or ""
         #: Prazo de cada requisição, configurável por ``Settings`` (B-03).
         self.timeout = float(timeout)
 
@@ -133,6 +138,97 @@ class NvidiaClient(AIClient):
         if not isinstance(text, str) or not text.strip():
             raise NvidiaError("A NVIDIA retornou uma resposta vazia.")
 
+        return text.strip()
+
+    def generate_with_image(
+        self,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.7,
+        top_p: float = 0.95,
+        max_tokens: int = MAX_GENERATED_TOKENS,
+    ) -> str:
+        """Gera uma resposta com texto e imagem (D-007).
+
+        Usa o modelo multimodal configurado e o formato de conteúdo da API
+        compatível com OpenAI. Sem modelo multimodal, o provedor recusa a
+        imagem para o cérebro tentar outro.
+
+        Raises:
+            UnsupportedModalityError: Nenhum modelo multimodal configurado.
+            NvidiaError: Se a solicitação falhar.
+        """
+        vision_model = self.vision_model or self.model
+        if not self.vision_model:
+            raise UnsupportedModalityError(
+                "A NVIDIA não tem modelo multimodal configurado."
+            )
+        if not self.api_key:
+            raise NvidiaError("Chave API da NVIDIA não configurada.")
+
+        messages: list[dict[str, Any]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": (
+                                f"data:{mime_type};base64,"
+                                + base64.b64encode(image_bytes).decode("ascii")
+                            )
+                        },
+                    },
+                ],
+            }
+        )
+
+        payload: dict[str, Any] = {
+            "model": vision_model,
+            "messages": messages,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(response_bytes) > MAX_RESPONSE_BYTES:
+                    raise NvidiaError(
+                        "A resposta da NVIDIA excede o limite permitido."
+                    )
+                body = json.loads(response_bytes.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            self._raise_http_error(e)
+        except urllib.error.URLError as e:
+            raise NvidiaError(f"Erro de conexão à NVIDIA: {e}") from e
+
+        try:
+            text = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+        except (AttributeError, IndexError, KeyError):
+            raise NvidiaError("A NVIDIA retornou uma resposta inválida.")
+
+        if not isinstance(text, str) or not text.strip():
+            raise NvidiaError("A NVIDIA retornou uma resposta vazia.")
         return text.strip()
 
     def generate_stream(

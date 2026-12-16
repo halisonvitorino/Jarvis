@@ -11,6 +11,7 @@ import pytest
 from jarvis.automation import processes
 from jarvis.automation.safety import (
     CapabilityUnavailable,
+    ConfirmationRequired,
     ProgramNotAllowed,
     SafetyPolicy,
 )
@@ -59,6 +60,7 @@ def test_lista_recusa_limite_invalido() -> None:
 
 def test_abre_programa_permitido(tmp_path: Path, monkeypatch) -> None:
     policy = _policy(tmp_path)
+    monkeypatch.setattr(processes, "_is_windows", lambda: False)
     monkeypatch.setattr(processes.shutil, "which", lambda name: f"/bin/{name}")
     chamadas: list[list[str]] = []
 
@@ -79,12 +81,62 @@ def test_nao_abre_programa_fora_da_lista(tmp_path: Path) -> None:
         processes.open_program("powershell", policy)
 
 
+def test_no_windows_ignora_binario_sem_extensao(monkeypatch) -> None:
+    """O ``notepad`` do Git Bash não é um executável Win32 válido."""
+
+    def fake_which(name: str) -> str | None:
+        if name == "notepad":
+            return "C:/Git/usr/bin/notepad"
+        if name == "notepad.exe":
+            return "C:/Windows/System32/notepad.exe"
+        return None
+
+    monkeypatch.setattr(processes, "_is_windows", lambda: True)
+    monkeypatch.setattr(processes.shutil, "which", fake_which)
+
+    assert processes._find_executable("notepad") == "C:/Windows/System32/notepad.exe"
+
+
 def test_abre_programa_inexistente(tmp_path: Path, monkeypatch) -> None:
     policy = _policy(tmp_path)
+    monkeypatch.setattr(processes, "_is_windows", lambda: False)
     monkeypatch.setattr(processes.shutil, "which", lambda name: None)
 
     with pytest.raises(CapabilityUnavailable):
         processes.open_program("notepad", policy)
+
+
+def test_nao_abre_programa_com_caminho(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ProgramNotAllowed):
+        processes.open_program("sub/notepad", policy)
+    with pytest.raises(ProgramNotAllowed):
+        processes.open_program("C:\\tmp\\notepad", policy)
+
+
+def test_nao_fecha_o_proprio_jarvis(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ValueError):
+        processes.close_program(os.getpid(), policy, confirm=True, run=_run(""))
+
+
+def test_fecha_processo_sem_confirmacao(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ConfirmationRequired):
+        processes.close_program(1234, policy)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="taskkill existe apenas no Windows")
+def test_processo_ja_encerrado_nao_e_erro(tmp_path: Path, monkeypatch) -> None:
+    policy = _policy(tmp_path)
+    monkeypatch.setattr(processes, "_process_exists", lambda pid, run: False)
+
+    result = processes.close_program(1234, policy, confirm=True, run=_run("", returncode=1))
+
+    assert result == {"action": "close", "pid": 1234}
 
 
 @pytest.mark.skipif(os.name != "nt", reason="taskkill existe apenas no Windows")

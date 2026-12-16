@@ -21,6 +21,7 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data:; "
+        "media-src 'self' blob:; "
         "connect-src 'self' http://localhost:* http://127.0.0.1:* "
         "ws://localhost:* ws://127.0.0.1:*; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"

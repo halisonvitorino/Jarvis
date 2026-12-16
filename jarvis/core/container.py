@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from jarvis.automation.chat import AutomationCommands
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.brain.session_manager import SessionManager
 from jarvis.core.config import Settings
@@ -52,6 +53,7 @@ def build_container(settings: Settings) -> AppContainer:
         settings=settings,
         memory_manager=memory_manager,
         registry=registry,
+        command_handler=AutomationCommands(settings),
     )
     return AppContainer(
         settings=settings,

@@ -11,8 +11,8 @@ import re
 
 CODE_BLOCK_SPEECH = "Veja o código na tela."
 
-_HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 _CODE_BLOCK = re.compile(r"```[\s\S]*?```")
+_HTML_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 _IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _INLINE_CODE = re.compile(r"`([^`]+)`")
@@ -24,6 +24,7 @@ _BLOCKQUOTE = re.compile(r"^\s*>\s?", re.MULTILINE)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+", re.MULTILINE)
 _ARROW = re.compile(r"\s*(?:-{1,2}>|={1,2}>|[\u2190\u2191\u2192\u2193\u2194])\s*")
 _EMPHASIS = re.compile(r"[*_~]+")
+_UNDERSCORE = re.compile(r"_")
 _SPEECH_SYMBOL = re.compile(r"[^\w\s.,?!:;'\"()%\-]")
 _REPEATED_DOTS = re.compile(r"(?:\.\s*){2,}")
 _SPACES = re.compile(r"\s+")
@@ -34,8 +35,8 @@ def clean_text_for_tts(text: str) -> str:
     if not text:
         return ""
 
-    text = _HTML_TAG.sub(" ", text)
     text = _CODE_BLOCK.sub(CODE_BLOCK_SPEECH, text)
+    text = _HTML_TAG.sub(" ", text)
     text = _IMAGE.sub(r"\1", text)
     text = _LINK.sub(r"\1", text)
     text = _INLINE_CODE.sub(r"\1", text)
@@ -47,6 +48,7 @@ def clean_text_for_tts(text: str) -> str:
     text = _LIST_MARKER.sub("", text)
     text = _ARROW.sub(" ", text)
     text = _EMPHASIS.sub(" ", text)
+    text = _UNDERSCORE.sub(" ", text)
     text = _SPEECH_SYMBOL.sub(" ", text)
     text = _REPEATED_DOTS.sub(". ", text)
     text = _SPACES.sub(" ", text)
