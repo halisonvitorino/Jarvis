@@ -1,42 +1,44 @@
-import logging
-import os
-import sys
-import threading
-from collections.abc import Iterator
-from pathlib import Path
+"""Fixtures compartilhadas dos testes de API (A-013).
+
+O app real tem dois middlewares de segurança que dependem de metadados da
+conexão:
+
+- ``LoopbackClientMiddleware`` recusa com 403 tudo que não vem de loopback;
+- ``TrustedHostMiddleware`` aceita ``127.0.0.1``/``localhost``/``::1``.
+
+O ``TestClient`` padrão se apresenta como ``("testclient", 50000)``, o que é
+recusado pelo primeiro. Por isso os clientes abaixo declaram o peer e o host
+explicitamente.
+"""
+
+from __future__ import annotations
 
 import pytest
+from fastapi.testclient import TestClient
 
-from jarvis.core.config import Settings, get_settings, load_settings
-
-
-@pytest.fixture(autouse=True)
-def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Remove variáveis JARVIS_* reais e restaura estado global alterado pelos testes."""
-    for key in list(os.environ):
-        if key.startswith("JARVIS_"):
-            monkeypatch.delenv(key)
-    get_settings.cache_clear()
-    original_excepthook = sys.excepthook
-    original_thread_excepthook = threading.excepthook
-
-    yield
-
-    get_settings.cache_clear()
-    sys.excepthook = original_excepthook
-    threading.excepthook = original_thread_excepthook
-    jarvis_logger = logging.getLogger("jarvis")
-    for handler in list(jarvis_logger.handlers):
-        jarvis_logger.removeHandler(handler)
-        handler.close()
+LOOPBACK_CLIENT = ("127.0.0.1", 50000)
+EXTERNAL_CLIENT = ("10.0.0.7", 50000)
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> Settings:
-    """Settings apontando logs e banco para um diretório temporário, sem ler o .env."""
-    return load_settings(
-        _env_file=None,
-        log_dir=tmp_path / "logs",
-        data_dir=tmp_path / "data",
-        database_path=tmp_path / "data" / "jarvis.db",
-    )
+def make_client():
+    """Fábrica de ``TestClient`` se passando por conexão local."""
+
+    def _make(app) -> TestClient:
+        return TestClient(
+            app, base_url="http://127.0.0.1", client=LOOPBACK_CLIENT
+        )
+
+    return _make
+
+
+@pytest.fixture
+def make_external_client():
+    """Fábrica de ``TestClient`` simulando um cliente fora do loopback."""
+
+    def _make(app) -> TestClient:
+        return TestClient(
+            app, base_url="http://127.0.0.1", client=EXTERNAL_CLIENT
+        )
+
+    return _make

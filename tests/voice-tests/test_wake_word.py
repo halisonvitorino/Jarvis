@@ -1,0 +1,137 @@
+"""Detecção contínua da palavra de ativação (D-005).
+
+O provedor é falso: nenhum teste carrega modelo de voz.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from jarvis.voice.wake_word import (
+    REQUIRED_HITS,
+    WakeWordDetector,
+    WakeWordError,
+    WakeWordProvider,
+)
+
+
+class ProvedorFalso:
+    """Provedor que devolve as confianças na ordem recebida."""
+
+    def __init__(self, scores: list[float]) -> None:
+        self.scores = list(scores)
+        self.chamadas = 0
+
+    def detect(self, samples) -> float:  # noqa: ANN001 - contrato do provedor
+        self.chamadas += 1
+        if not self.scores:
+            return 0.0
+        return self.scores.pop(0)
+
+
+class Relogio:
+    """Relógio controlado pelos testes."""
+
+    def __init__(self) -> None:
+        self.agora = 0.0
+
+    def __call__(self) -> float:
+        return self.agora
+
+
+def _detector(scores: list[float], clock: Relogio | None = None):
+    chamadas: list[str] = []
+    detector = WakeWordDetector(
+        wake_words=["jarvis"],
+        provider=ProvedorFalso(scores),
+        clock=clock or Relogio(),
+    )
+    detector.set_callback(chamadas.append)
+    detector.start_listening()
+    return detector, chamadas
+
+
+def test_interface_do_provedor_aceita_o_detector() -> None:
+    assert isinstance(ProvedorFalso([1.0]), WakeWordProvider)
+
+
+def test_duas_deteccoes_seguidas_acionam_uma_vez() -> None:
+    detector, chamadas = _detector([0.9, 0.9])
+
+    assert detector.feed([0.0] * 4) is False
+    assert detector.feed([0.0] * 4) is True
+    assert len(chamadas) == 1
+    assert REQUIRED_HITS == 2
+
+
+def test_deteccao_isolada_nao_aciona() -> None:
+    detector, chamadas = _detector([0.9, 0.1, 0.9])
+
+    for _ in range(3):
+        detector.feed([0.0] * 4)
+
+    assert chamadas == []
+
+
+def test_cooldown_impede_acionamento_repetido() -> None:
+    clock = Relogio()
+    detector, chamadas = _detector([0.9, 0.9, 0.9, 0.9], clock=clock)
+
+    detector.feed([0.0] * 4)
+    detector.feed([0.0] * 4)
+    clock.agora += 1.0
+    detector.feed([0.0] * 4)
+    assert len(chamadas) == 1
+
+    clock.agora += 4.0
+    detector.feed([0.0] * 4)
+    assert len(chamadas) == 2
+
+
+def test_stop_listening_impede_o_callback() -> None:
+    detector, chamadas = _detector([0.9, 0.9])
+
+    detector.feed([0.0] * 4)
+    detector.stop_listening()
+    detector.feed([0.0] * 4)
+
+    assert chamadas == []
+
+
+def test_janelas_em_fila_rodam_no_laco_de_escuta() -> None:
+    relogio = Relogio()
+    scores = [0.9, 0.9]
+    chamadas: list[str] = []
+    detector = WakeWordDetector(provider=ProvedorFalso(scores), clock=relogio)
+    detector.set_callback(chamadas.append)
+
+    detector.start_listening()
+    detector.submit([0.0] * 4)
+    detector.submit([0.0] * 4)
+
+    limite = 2.0
+    while not chamadas and limite > 0:
+        import time
+
+        time.sleep(0.01)
+        limite -= 0.01
+    detector.stop_listening()
+
+    assert chamadas == ["jarvis"]
+
+
+def test_fala_do_assistente_bloqueia_a_deteccao() -> None:
+    detector, chamadas = _detector([0.9, 0.9])
+
+    detector.set_assistant_speaking(True)
+    detector.feed([0.0] * 4)
+    detector.feed([0.0] * 4)
+
+    assert chamadas == []
+
+
+def test_start_listening_exige_callback() -> None:
+    detector = WakeWordDetector(provider=ProvedorFalso([]))
+
+    with pytest.raises(WakeWordError):
+        detector.start_listening()

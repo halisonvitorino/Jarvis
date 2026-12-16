@@ -1,0 +1,156 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, master, developer]
+  pull_request:
+    branches: [main, master, developer]
+
+jobs:
+  # Backend isolado: se o pytest falhar, o E2E não é mascarado nem ignorado.
+  backend:
+    name: Backend (pytest)
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run Python tests
+        env:
+          JARVIS_ENVIRONMENT: dev
+        run: |
+          set -o pipefail
+          python -m pytest -ra --junitxml=pytest-report.xml 2>&1 | tee pytest-output.txt
+
+      - name: Publish test summary
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = Path("pytest-report.xml")
+          if not report.exists():
+              print("Sem relatório JUnit: a coleta não chegou a rodar.")
+              raise SystemExit(0)
+
+          suite = ET.parse(report).getroot()
+          suites = suite.iter("testsuite")
+          total = failures = errors = skipped = 0
+          for item in suites:
+              total += int(item.get("tests", 0))
+              failures += int(item.get("failures", 0))
+              errors += int(item.get("errors", 0))
+              skipped += int(item.get("skipped", 0))
+
+          passed = total - failures - errors - skipped
+          summary = (
+              f"### pytest\n\n"
+              f"- coletados: {total}\n"
+              f"- aprovados: {passed}\n"
+              f"- falhos: {failures}\n"
+              f"- erros: {errors}\n"
+              f"- ignorados: {skipped}\n"
+          )
+          print(summary)
+          Path("pytest-summary.md").write_text(summary, encoding="utf-8")
+          PY
+
+      - name: Upload pytest artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report
+          path: |
+            pytest-report.xml
+            pytest-output.txt
+            pytest-summary.md
+          retention-days: 30
+
+  frontend:
+    name: Frontend (tsc + vitest + build)
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jarvis/ui/tanstack
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: jarvis/ui/tanstack/package-lock.json
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Run unit tests
+        run: npx vitest run
+
+      - name: Build
+        run: npm run build
+
+  # E2E só depois de backend e frontend prontos (A-02).
+  e2e:
+    name: E2E (Playwright)
+    needs: [backend, frontend]
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Install Playwright Browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        env:
+          JARVIS_ENVIRONMENT: dev
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 30

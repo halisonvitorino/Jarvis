@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "skills": {
+    "frontend-design": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/frontend-designer/SKILL.md",
+      "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c"
+    },
+    "python-dev": {
+      "source": "1y33/python-skills",
+      "sourceType": "github",
+      "skillPath": "skills/python-dev/SKILL.md",
+      "computedHash": "61a4096f0d8efc051fedc3d6f34a4d15b120e90f47b929ed4ced08a0da008487"
+    },
+    "python-refactor": {
+      "source": "1y33/python-skills",
+      "sourceType": "github",
+      "skillPath": "skills/python-refactor/SKILL.md",
+      "computedHash": "277278a566e227842dc38c203294bdaefb3b526f1867d2ab7635de3d02f6a97b"
+    },
+    "web-artifacts-builder": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/web-artifacts-builder/SKILL.md",
+      "computedHash": "7a081b86fd5068d3ca2c4d9c059956634feff65ccbf1c39c3d34a6e5d0971139"
+    }
+  }
+}
