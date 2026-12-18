@@ -172,13 +172,13 @@ test("dizer Jarvis durante a fala interrompe a resposta e abre a captura", async
   await mockApi(page);
   const chatReceived: Array<Record<string, unknown>> = [];
   const chat = await mockChatSocket(page, chatReceived);
-  let voiceSockets = 0;
+  let voiceAudio = 0;
   await page.routeWebSocket(VOICE_WS, (ws) => {
-    voiceSockets += 1;
     ws.send(JSON.stringify({ v: 1, type: "hello", protocol: 1 }));
     ws.onMessage((data) => {
       const message = JSON.parse(String(data)) as Record<string, unknown>;
       if (message["type"] === "audio") {
+        voiceAudio += 1;
         ws.send(JSON.stringify({ v: 1, type: "wake", phrase: "jarvis" }));
       }
     });
@@ -202,8 +202,17 @@ test("dizer Jarvis durante a fala interrompe a resposta e abre a captura", async
     .toBeGreaterThanOrEqual(1);
 
   // Com o estado speaking, a escuta da Wake Word continua ativa no servidor.
-  await expect.poll(() => voiceSockets).toBeGreaterThanOrEqual(2);
-  await emitAudio(page);
+  // O socket é recriado ao entrar em speaking: só envia áudio quando a nova
+  // captura estiver pronta.
+  await expect
+    .poll(
+      async () => {
+        await emitAudio(page);
+        return voiceAudio;
+      },
+      { timeout: 15000 },
+    )
+    .toBeGreaterThanOrEqual(1);
 
   await expect(page.getByText("Sim, Halison?").first()).toBeVisible();
   await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
