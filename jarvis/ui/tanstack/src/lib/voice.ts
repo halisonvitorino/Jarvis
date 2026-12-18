@@ -111,8 +111,9 @@ export function micErrorMessage(error: { name?: string } | undefined): string {
 export function recognitionErrorMessage(code: string | undefined): string {
   switch (code) {
     case "not-allowed":
-    case "service-not-allowed":
       return "O navegador bloqueou o microfone. Permita o microfone no cadeado do endereço e tente de novo.";
+    case "service-not-allowed":
+      return "O serviço de fala do navegador não está disponível. Verifique a conexão e tente de novo.";
     case "no-speech":
       return "Não ouvi nenhuma fala. Tente de novo.";
     case "audio-capture":

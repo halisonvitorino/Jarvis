@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 REQUIRED_HITS = 2
 #: Tempo mínimo entre dois acionamentos, em segundos.
 DEFAULT_COOLDOWN_SECONDS = 3.0
+#: Janelas pendentes na fila antes de descartar as mais novas.
+MAX_PENDING_WINDOWS = 4
 #: Taxa de amostragem do provedor de transcrição.
 PROVIDER_SAMPLE_RATE = 16000
 #: Marca o fim do laço de escuta.
@@ -120,6 +122,11 @@ class WakeWordDetector:
         self._worker: threading.Thread | None = None
         logger.info("WakeWordDetector inicializado: palavras=%s", self.wake_words)
 
+    @property
+    def is_listening(self) -> bool:
+        """Informa se o laço de escuta está ativo."""
+        return self._is_listening
+
     def set_callback(self, callback: Callable[[str], None]) -> None:
         """Define a função chamada quando a palavra é detectada."""
         self._callback = callback
@@ -163,7 +170,10 @@ class WakeWordDetector:
 
     def submit(self, samples: Sequence[float]) -> None:
         """Entrega uma janela ao laço de escuta."""
-        if self._is_listening:
+        if not self._is_listening:
+            return
+        # Sem teto, um STT lento acumularia janelas e memória sem limite.
+        if self._queue.qsize() < MAX_PENDING_WINDOWS:
             self._queue.put(list(samples))
 
     def feed(self, samples: Sequence[float]) -> bool:

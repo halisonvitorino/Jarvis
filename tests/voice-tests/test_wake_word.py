@@ -5,9 +5,12 @@ O provedor é falso: nenhum teste carrega modelo de voz.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from jarvis.voice.wake_word import (
+    MAX_PENDING_WINDOWS,
     REQUIRED_HITS,
     WakeWordDetector,
     WakeWordError,
@@ -135,3 +138,51 @@ def test_start_listening_exige_callback() -> None:
 
     with pytest.raises(WakeWordError):
         detector.start_listening()
+
+
+def test_fala_do_assistente_bloqueia_e_retoma_a_deteccao() -> None:
+    detector, chamadas = _detector([0.9, 0.9, 0.9, 0.9])
+
+    detector.set_assistant_speaking(True)
+    detector.feed([0.0] * 4)
+    detector.feed([0.0] * 4)
+    assert chamadas == []
+
+    detector.set_assistant_speaking(False)
+    detector.feed([0.0] * 4)
+    detector.feed([0.0] * 4)
+    assert chamadas == ["jarvis"]
+
+
+def test_submit_ignora_janela_com_escuta_desligada() -> None:
+    detector = WakeWordDetector(provider=ProvedorFalso([]))
+
+    detector.submit([0.0] * 4)
+
+    assert detector.is_listening is False
+    assert detector._queue.qsize() == 0
+
+
+def test_janelas_na_fila_tem_limite() -> None:
+    provider = ProvedorBloqueado()
+    detector = WakeWordDetector(provider=provider)
+    detector.set_callback(lambda texto: None)
+    detector.start_listening()
+    try:
+        for _ in range(12):
+            detector.submit([0.0] * 4)
+        assert detector._queue.qsize() <= MAX_PENDING_WINDOWS
+    finally:
+        provider.liberar.set()
+        detector.stop_listening()
+
+
+class ProvedorBloqueado:
+    """Provedor que segura o laço de escuta até o teste liberar."""
+
+    def __init__(self) -> None:
+        self.liberar = threading.Event()
+
+    def detect(self, samples) -> float:  # noqa: ANN001 - contrato do provedor
+        self.liberar.wait(2.0)
+        return 0.0

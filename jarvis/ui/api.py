@@ -70,24 +70,47 @@ def _load_project_tts() -> TextToSpeech | None:
     return tts
 
 
-def _start_wake_word(settings: Settings) -> Any | None:
-    """Liga a escuta da Wake Word no ciclo de vida do app (D-021).
+def _create_wake_word(settings: Settings, stt: Any | None = None) -> Any | None:
+    """Cria o detector de Wake Word no ciclo de vida do app (D-021/D-02).
 
-    Só roda quando ``JARVIS_WAKE_WORD_ENABLED=true``. Sem áudio disponível, o
-    detector fica desligado e o app continua funcionando por texto.
+    O detector é sempre criado para o botão da interface poder ligar e desligar
+    a escuta. Ele só começa escutando quando ``JARVIS_WAKE_WORD_ENABLED=true``.
+    Sem áudio disponível, o detector fica parado e o app continua por texto.
     """
     try:
         from jarvis.voice.wake_word import WakeWordDetector
 
-        detector = WakeWordDetector(wake_words=[settings.wake_word_phrase])
+        detector = WakeWordDetector(
+            wake_words=[settings.wake_word_phrase], stt=stt
+        )
         detector.set_callback(lambda phrase: logger.info("Wake word detectada: %s", phrase))
-        detector.start_listening()
+        if settings.wake_word_enabled:
+            detector.start_listening()
     except Exception as exc:  # noqa: BLE001 - voz é opcional
         logger.warning("Wake word indisponível (%s).", type(exc).__name__)
         return None
 
-    logger.info("Wake word ativa para a palavra '%s'", settings.wake_word_phrase)
+    logger.info(
+        "Wake word %s para a palavra '%s'",
+        "ativa" if settings.wake_word_enabled else "pronta",
+        settings.wake_word_phrase,
+    )
     return detector
+
+
+def _warm_up_memory(memory_manager: Any, model_name: str) -> None:
+    """Carrega o modelo de embeddings e sincroniza o índice fora do turno."""
+    if not warm_up_embeddings(model_name):
+        return
+    sync = getattr(memory_manager, "sync_embedding_index", None)
+    if sync is None:
+        return
+    try:
+        sync()
+    except Exception as exc:  # noqa: BLE001 - warm-up não derruba o app
+        logger.warning(
+            "Sincronização do índice vetorial falhou (%s).", type(exc).__name__
+        )
 
 
 def create_app(
@@ -125,7 +148,8 @@ def create_app(
         # e a carga do modelo mais 4 s. Rodar em segundo plano tira essa espera
         # do primeiro delta de ``/ws/chat`` e deixa o servidor aceitar conexões.
         Thread(
-            target=warm_up_embeddings,
+            target=_warm_up_memory,
+            args=(getattr(manager, "memory_manager", None), resolved.embedding_model),
             name="jarvis-embedding-warmup",
             daemon=True,
         ).start()
@@ -133,7 +157,7 @@ def create_app(
         if tts is None and load_tts:
             tts = _load_project_tts()
 
-        detector = _start_wake_word(resolved) if resolved.wake_word_enabled else None
+        detector = _create_wake_word(resolved, speech_to_text)
         application.state.wake_word = detector
 
         try:

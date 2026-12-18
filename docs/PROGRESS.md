@@ -7,7 +7,8 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 # Fase atual
 
-PHASE 5 - COMPUTER CONTROL: primeira rodada implementada em 12/12/2026.
+PHASE 5 - COMPUTER CONTROL: primeira rodada implementada em 12/12/2026;
+validação manual concluída em 16/12/2026 (ver `test_plans/PHASE_5_EXECUTION_REPORT.md`).
 Auditoria corretiva 02 encerrada em 07/12/2026 (ver seção própria e
 `docs/AUDITORIA_CORRETIVA_02.md`). O plano da fase está em
 `docs/PHASE_5_PLAN.md`.
@@ -52,10 +53,29 @@ com microfone real.
 - Execução remota do CI não confirmada: o `gh` local não está autenticado.
 - Teste com microfone real continua manual e depende do usuário.
 
+## Estado em 16/12/2026 - validação da Fase 5
+
+- `python -m pytest -q`: **320 passed**, exit 0 (60,46 s). Inclui os 90 testes
+  de `tests/test_automation_*.py`.
+- Validação manual da Fase 5 (seção 5 do plano) concluída em sessão gráfica
+  real do Windows: 59 casos executados, 58 aprovados (2 com ressalva) e nenhum
+  defeito aberto. Evidências em
+  [`test_plans/PHASE_5_EXECUTION_REPORT.md`](../test_plans/PHASE_5_EXECUTION_REPORT.md).
+- Plano de teste em
+  [`test_plans/PHASE_5_COMPUTER_CONTROL.md`](../test_plans/PHASE_5_COMPUTER_CONTROL.md).
+- Defeito D-01 (TC-03) corrigido: `SafetyPolicy.resolve_path` recusa caminho
+  relativo com `..`; teste em `tests/test_automation_safety.py`.
+- Lacunas G-01 a G-11 automatizadas (20 testes novos nos arquivos existentes).
+- Pendências registradas (não bloqueiam a fase): revisar o `.env` local, que
+  está com `JARVIS_AUTOMATION_ENABLED=true` e `JARVIS_AUTOMATION_INPUT_ENABLED=true`;
+  repetir TC-67 com `feche o notepad` em sessão sem janela do Bloco de Notas
+  aberta (opcional).
+
 ---
 
 # Concluído
 
+- Comando único de desenvolvimento - Concluído em 17/12/2026 (item 5 das pendências): `python scripts/start_dev.py` sobe a API (127.0.0.1:8001) e o frontend (127.0.0.1:8080) juntos; Ctrl+C encerra os dois; testes em `tests/test_start_dev.py`
 - Estrutura de diretórios modular (`jarvis/` com `core/`, `database/`, `memory/` e `voice/`)
 - `requirements.txt`, `requirements-dev.txt`, `pyproject.toml`
 - `.env.example` e `.gitignore`
@@ -134,8 +154,8 @@ com microfone real.
 ## Pendente (ajuste futuro)
 
 - Busca vetorial (ChromaDB) - Phase 2 ajuste futuro
-- Interrupção por voz - Pendente
-- Command Queue - Pendente
+- Interrupção por voz - Concluída em 16/12/2026 (item 3 das pendências)
+- Command Queue - Concluída em 16/12/2026 (item 4 das pendências): fila FIFO limitada em `VoiceConversation.submit_command()`, worker único, recusa com erro quando cheia, stop limpa pendências e erro em um comando não para a fila
 
 ---
 
@@ -197,9 +217,12 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 - Dependências instaladas: mss, easyocr, pillow
 - Todos os 3 módulos vision importam e inicializam corretamente
 
+### Concluído (itens das pendências)
+
+- Captura de janela específica - Concluída em 17/12/2026 (item 6 das pendências) e simplificada no mesmo dia: o botão CAPTURAR TELA usa o seletor nativo do navegador (`getDisplayMedia`), que já permite escolher tela, janela ou aba, e abre o editor de captura (recorte com oito alças, caneta, seta, retângulo, desfoque por pixelização, texto, desfazer/refazer, remover última, copiar imagem, baixar PNG e concluir); a imagem final fica pendente para o próximo turno de `/api/chat`; a lista de janelas do backend (`GET /api/vision/windows`, `window_id` em `POST /api/vision/capture`) e os controles JANELAS, seletor de janelas e CAPTURAR JANELA foram removidos
+
 ### Pendente
 
-- Captura de janela específica
 - Captura de múltiplos monitores
 - Tesseract como alternativa de OCR
 - Leitura de documentos
@@ -215,7 +238,7 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 # Próximo passo
 
-Concluir a validação manual da Fase 5 em uma sessão gráfica real do Windows.
-Depois, avaliar a abertura da PHASE 6 do ROADMAP.md em documento próprio.
+Avaliar a abertura da PHASE 6 do ROADMAP.md em documento próprio.
 Resolver as pendências de validação: execução remota do CI, instalação em venv
 limpo e teste manual com microfone real.
+Revisar o `.env` local: a automação está ligada por padrão em desenvolvimento.

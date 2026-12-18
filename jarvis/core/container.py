@@ -46,6 +46,7 @@ def build_container(settings: Settings) -> AppContainer:
         session_manager=session_manager,
         min_relevance=settings.memory_min_relevance,
         timeout=settings.memory_search_timeout_seconds,
+        embedding_model=settings.embedding_model,
     )
     registry = build_default_registry(settings)
     conversation_manager = ConversationManager(

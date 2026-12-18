@@ -21,6 +21,10 @@ export const CAPTURE_SILENCE_MS = 1200;
 export const CAPTURE_SPEECH_RMS = 0.02;
 /** Limite de uma fala, em milissegundos. Fica abaixo do limite do servidor. */
 export const CAPTURE_MAX_MS = 25000;
+/** Duração de cada bloco de pré-escuta da Wake Word, em milissegundos. */
+export const WAKE_CHUNK_MS = 200;
+/** Quantidade de amostras por bloco de pré-escuta (16 kHz). */
+export const WAKE_CHUNK_SAMPLES = (CAPTURE_RATE * WAKE_CHUNK_MS) / 1000;
 
 /** Mensagem enviada ao WebSocket durante a captura. */
 export type CaptureMessage = Record<string, unknown>;
@@ -83,6 +87,14 @@ export type StartCaptureResult =
   | { ok: true; capture: Capture }
   | { ok: false; message: string };
 
+/** Opções da pré-escuta da Wake Word. */
+export type WakeCaptureOptions = {
+  media?: MediaDevicesLike;
+  sink: CaptureSink;
+  context?: AudioContextLike;
+  contextCtor?: new () => AudioContextLike;
+};
+
 /**
  * Nível RMS das amostras (0 a 1).
  *
@@ -98,7 +110,8 @@ function level(samples: Float32Array): number {
 }
 
 /** Converte amostras float em PCM 16 bits mono. */
-function toPcm16(samples: Float32Array): Int16Array {  const pcm = new Int16Array(samples.length);
+function toPcm16(samples: Float32Array): Int16Array {
+  const pcm = new Int16Array(samples.length);
   for (let index = 0; index < samples.length; index += 1) {
     const value = Math.max(-1, Math.min(1, samples[index] ?? 0));
     pcm[index] = Math.round(value * 32767);
@@ -142,18 +155,23 @@ export function resample(
   return out;
 }
 
-/**
- * Abre o microfone e começa a enviar blocos.
- *
- * A captura para sozinha no silêncio depois da fala ou no limite de tempo.
- *
- * Devolve `{ ok: false, message }` quando o microfone não abre ou quando o
- * navegador não tem `AudioContext`. Nunca cria a captura sem permissão.
- */
-export async function startCapture(
-  options: CaptureOptions,
-): Promise<StartCaptureResult> {
-  const { media, sink } = options;
+type AudioOpenOptions = {
+  media?: MediaDevicesLike;
+  context?: AudioContextLike;
+  contextCtor?: new () => AudioContextLike;
+};
+
+type OpenAudioResult =
+  | {
+      ok: true;
+      stream: Awaited<ReturnType<MediaDevicesLike["getUserMedia"]>>;
+      context: AudioContextLike;
+    }
+  | { ok: false; message: string };
+
+/** Abre o microfone e cria o `AudioContext`; devolve erro claro se falhar. */
+async function openAudio(options: AudioOpenOptions): Promise<OpenAudioResult> {
+  const { media } = options;
   if (!media?.getUserMedia) {
     return { ok: false, message: micErrorMessage(undefined) };
   }
@@ -185,6 +203,47 @@ export async function startCapture(
       message: "Este navegador não captura áudio. Use o campo de texto.",
     };
   }
+
+  return { ok: true, stream, context };
+}
+
+/** Liga o microfone ao processador de áudio. */
+function connectProcessor(
+  context: AudioContextLike,
+  stream: Awaited<ReturnType<MediaDevicesLike["getUserMedia"]>>,
+  flush: (samples: Float32Array) => void,
+): { source: { connect: (node: unknown) => void; disconnect?: () => void }; processor: ScriptProcessorLike } | null {
+  try {
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(4096, 1, 1);
+    processor.onaudioprocess = (event) => {
+      flush(event.inputBuffer.getChannelData(0));
+    };
+    source.connect(processor);
+    processor.connect(context.destination);
+    return { source, processor };
+  } catch {
+    stream.getTracks().forEach((track) => track.stop());
+    void context.close?.();
+    return null;
+  }
+}
+
+/**
+ * Abre o microfone e começa a enviar blocos.
+ *
+ * A captura para sozinha no silêncio depois da fala ou no limite de tempo.
+ *
+ * Devolve `{ ok: false, message }` quando o microfone não abre ou quando o
+ * navegador não tem `AudioContext`. Nunca cria a captura sem permissão.
+ */
+export async function startCapture(
+  options: CaptureOptions,
+): Promise<StartCaptureResult> {
+  const { sink } = options;
+  const opened = await openAudio(options);
+  if (!opened.ok) return opened;
+  const { stream, context } = opened;
 
   const silenceMs = options.silenceMs ?? CAPTURE_SILENCE_MS;
   const speechRms = options.speechRms ?? CAPTURE_SPEECH_RMS;
@@ -244,19 +303,12 @@ export async function startCapture(
     }
   };
 
-  try {
-    source = context.createMediaStreamSource(stream);
-    processor = context.createScriptProcessor(4096, 1, 1);
-    processor.onaudioprocess = (event) => {
-      flush(event.inputBuffer.getChannelData(0));
-    };
-    source.connect(processor);
-    processor.connect(context.destination);
-  } catch {
-    stream.getTracks().forEach((track) => track.stop());
-    void context.close?.();
+  const wired = connectProcessor(context, stream, flush);
+  if (!wired) {
     return { ok: false, message: "Falha ao abrir o áudio do microfone." };
   }
+  source = wired.source;
+  processor = wired.processor;
 
   sink({
     type: "audio_start",
@@ -274,5 +326,59 @@ export async function startCapture(
   return {
     ok: true,
     capture: { stop: () => end(true), abort: () => end(false) },
+  };
+}
+
+/**
+ * Abre o microfone e envia blocos de amostras float para a Wake Word.
+ *
+ * O áudio só vai para a memória do servidor; nada fica em disco. A captura
+ * termina quando `stop` ou `abort` é chamado.
+ */
+export async function startWakeCapture(
+  options: WakeCaptureOptions,
+): Promise<StartCaptureResult> {
+  const { sink } = options;
+  const opened = await openAudio(options);
+  if (!opened.ok) return opened;
+  const { stream, context } = opened;
+
+  let pending: number[] = [];
+  let stopped = false;
+  let wired: ReturnType<typeof connectProcessor> = null;
+
+  const end = () => {
+    if (stopped) return;
+    stopped = true;
+    wired?.processor.disconnect();
+    wired?.source?.disconnect?.();
+    stream.getTracks().forEach((track) => track.stop());
+    void context.close?.();
+  };
+
+  const flush = (samples: Float32Array) => {
+    if (stopped || samples.length === 0) return;
+    const resampled = resample(samples, context.sampleRate, CAPTURE_RATE);
+    for (let index = 0; index < resampled.length; index += 1) {
+      pending.push(resampled[index] ?? 0);
+    }
+    while (pending.length >= WAKE_CHUNK_SAMPLES) {
+      const bloco = pending.slice(0, WAKE_CHUNK_SAMPLES);
+      pending = pending.slice(WAKE_CHUNK_SAMPLES);
+      sink({
+        type: "audio",
+        audio: Array.from(bloco, (value) => Math.round(value * 10000) / 10000),
+      });
+    }
+  };
+
+  wired = connectProcessor(context, stream, flush);
+  if (!wired) {
+    return { ok: false, message: "Falha ao abrir o áudio do microfone." };
+  }
+
+  return {
+    ok: true,
+    capture: { stop: end, abort: end },
   };
 }

@@ -124,6 +124,49 @@ def test_fecha_programa_apos_confirmacao(tmp_path: Path, monkeypatch) -> None:
     assert fechados == [(9180, True)]
 
 
+def test_sim_sem_pendencia_nao_e_comando(tmp_path: Path) -> None:
+    assert _commands(tmp_path).handle("s1", "sim") is None
+
+
+def test_outra_mensagem_descarta_pendencia(tmp_path: Path) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    commands = _commands(tmp_path)
+
+    pedido = commands.handle("s1", "apague o arquivo nota.txt")
+    assert pedido is not None and "sim" in pedido
+
+    assert commands.handle("s1", "qual e a capital da Franca?") is None
+    assert alvo.exists()
+    assert commands.handle("s1", "sim") is None
+    assert alvo.exists()
+
+
+def test_confirmacao_desligada_apaga_na_hora(tmp_path: Path) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    commands = _commands(tmp_path, require_confirmation=False)
+
+    assert commands.handle("s1", "apague o arquivo nota.txt") == "Feito: apagar nota.txt."
+    assert not alvo.exists()
+
+
+def test_fecha_programa_inexistente(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [{"name": "Notepad.exe", "pid": 9180}],
+    )
+
+    resposta = _commands(tmp_path).handle("s1", "feche o firefox")
+
+    assert resposta == "Não encontrei o processo 'firefox'."
+
+
 def test_abre_site(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         chat.browser,

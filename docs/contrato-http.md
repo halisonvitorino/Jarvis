@@ -20,7 +20,7 @@ texto de exceção interna ou corpo de erro de provedor.
 | DELETE | `/api/sessions/{id}` | — | `{"status": "deleted"}` |
 | POST | `/api/chat` | `{session_id, message, request_id?, speak?, image?, image_mime?}` | `{session_id, title, response, model, spoken}` |
 | POST | `/api/voice/speak` | `{text}` (≤ 2000 caracteres) | `audio/wav` (`Cache-Control: no-store`) |
-| POST | `/api/vision/capture` | `{monitor, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64) |
+| POST | `/api/vision/capture` | `{monitor?, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64) |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503` quando a Wake Word não está configurada |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |

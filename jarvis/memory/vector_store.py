@@ -110,6 +110,45 @@ class VectorStore:
         self._dimension = dimension
         logger.debug("Added %d items to vector store", len(ids))
 
+    def update_embeddings(
+        self, ids: List[str], embeddings: List[List[float]]
+    ) -> None:
+        """Troca os embeddings dos itens existentes sem apagar os documentos (B-02)."""
+        if not ids:
+            return
+        dimensions = {len(vector) for vector in embeddings}
+        if len(dimensions) != 1 or len(ids) != len(embeddings):
+            raise MemoryStoreError(
+                "Embeddings inválidos para atualização do armazenamento vetorial."
+            )
+        try:
+            self.collection.update(ids=ids, embeddings=embeddings)
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                "Falha ao reindexar o armazenamento vetorial "
+                f"({type(exc).__name__})."
+            ) from exc
+        self._dimension = dimensions.pop()
+        logger.debug("Updated embeddings of %d items", len(ids))
+
+    def get_embedding_model(self) -> Optional[str]:
+        """Nome do modelo que gerou os embeddings da coleção (B-02)."""
+        metadata = self.collection.metadata or {}
+        value = metadata.get("embedding_model")
+        return str(value) if value else None
+
+    def set_embedding_model(self, model_name: str) -> None:
+        """Registra o modelo de embeddings usado pela coleção (B-02)."""
+        metadata = dict(self.collection.metadata or {})
+        metadata["embedding_model"] = str(model_name)
+        try:
+            self.collection.modify(metadata=metadata)
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                "Falha ao registrar o modelo de embeddings "
+                f"({type(exc).__name__})."
+            ) from exc
+
     def delete_items(
         self,
         ids: Optional[List[str]] = None,

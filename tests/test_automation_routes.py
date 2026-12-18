@@ -33,6 +33,43 @@ def _client(tmp_path: Path, **overrides):
     return TestClient(app, base_url="http://127.0.0.1", client=LOOPBACK)
 
 
+def test_input_sem_pyautogui_da_503(tmp_path: Path, monkeypatch) -> None:
+    import sys
+
+    (tmp_path / "auto").mkdir()
+    monkeypatch.setitem(sys.modules, "pyautogui", None)
+    client = _client(
+        tmp_path, automation_enabled=True, automation_input_enabled=True
+    )
+
+    resposta = client.post(
+        "/api/automation/input",
+        json={"action": "move", "x": 1, "y": 2},
+    )
+
+    assert resposta.status_code == 503
+    assert resposta.json()["error"] == "capability_unavailable"
+    # O resto da automação continua funcionando.
+    arquivo = client.post(
+        "/api/automation/files",
+        json={"action": "create", "path": "a.txt", "content": "oi"},
+    )
+    assert arquivo.status_code == 200
+
+
+def test_clicks_invalido_da_422(tmp_path: Path) -> None:
+    client = _client(
+        tmp_path, automation_enabled=True, automation_input_enabled=True
+    )
+
+    for clicks in (0, 4):
+        resposta = client.post(
+            "/api/automation/input",
+            json={"action": "click", "x": 1, "y": 2, "clicks": clicks},
+        )
+        assert resposta.status_code == 422
+
+
 def test_status_mostra_automacao_desligada(tmp_path: Path) -> None:
     resposta = _client(tmp_path).get("/api/automation/status")
 

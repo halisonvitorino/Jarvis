@@ -12,7 +12,7 @@ Princípios ASD-STE100:
 - Substituível: motores de OCR podem ser trocados sem alterar o core
 """
 
-from .screenshot import ScreenshotError, ScreenCapture
+from .screenshot import ScreenCapture, ScreenshotError
 from .ocr import EasyOCRProcessor, OCRProcessingError, OCRResult
 from .image_reader import ImageReadError, ImageReader, ImageMetadata, ImageSource
 

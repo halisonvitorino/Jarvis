@@ -93,6 +93,69 @@ def test_recusa_nome_com_diretorio(tmp_path: Path) -> None:
         )
 
 
+def test_recusa_url_com_credenciais(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        browser.open_site(
+            "https://user:pass@example.com", _policy(tmp_path), opener=lambda url: True
+        )
+    with pytest.raises(ValueError):
+        browser.download_file(
+            "https://user:pass@example.com/a.txt",
+            "a.txt",
+            _policy(tmp_path),
+            opener=lambda url, timeout=30: _FakeResponse([b"a"]),
+        )
+
+
+def test_recusa_esquemas_javascript_e_file(tmp_path: Path) -> None:
+    for url in ("javascript:alert(1)", "file:///C:/Windows/win.ini"):
+        with pytest.raises(ValueError):
+            browser.open_site(url, _policy(tmp_path), opener=lambda target: True)
+        with pytest.raises(ValueError):
+            browser.download_file(
+                url,
+                "a.txt",
+                _policy(tmp_path),
+                opener=lambda target, timeout=30: _FakeResponse([b"a"]),
+            )
+
+
+def test_falha_no_meio_do_download_remove_arquivo_parcial(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+    # Sem Content-Length: o limite só é visto depois de escrever a 1a parte.
+    opener = lambda url, timeout=30: _FakeResponse([b"abc", b"x" * 20])
+
+    with pytest.raises(ValueError):
+        browser.download_file("https://example.com/a.bin", "a.bin", policy, opener=opener)
+
+    assert not (tmp_path / "auto" / "a.bin").exists()
+
+
+def test_erro_de_rede_no_download_remove_arquivo_parcial(tmp_path: Path) -> None:
+    class _BrokenResponse(_FakeResponse):
+        def __init__(self) -> None:
+            super().__init__([])
+            self._reads = 0
+
+        def read(self, size: int = -1) -> bytes:
+            self._reads += 1
+            if self._reads == 1:
+                return b"abc"
+            raise OSError("rede caiu")
+
+    policy = _policy(tmp_path)
+
+    with pytest.raises(OSError):
+        browser.download_file(
+            "https://example.com/a.bin",
+            "a.bin",
+            policy,
+            opener=lambda url, timeout=30: _BrokenResponse(),
+        )
+
+    assert not (tmp_path / "auto" / "a.bin").exists()
+
+
 def test_recusa_host_local(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(browser, "_host_addresses", lambda host: {"127.0.0.1"})
 

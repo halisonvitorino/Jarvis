@@ -218,7 +218,7 @@ describe("recognitionErrorMessage", () => {
     expect(recognitionErrorMessage("no-speech")).toContain("Não ouvi nenhuma fala");
     expect(recognitionErrorMessage("audio-capture")).toContain("Nenhum microfone");
     expect(recognitionErrorMessage("network")).toContain("precisa de rede");
-    expect(recognitionErrorMessage("service-not-allowed")).toContain("bloqueou o microfone");
+    expect(recognitionErrorMessage("service-not-allowed")).toContain("serviço de fala");
   });
 
   it("não mostra aviso quando a pessoa para o reconhecimento", () => {

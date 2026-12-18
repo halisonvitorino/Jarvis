@@ -68,15 +68,24 @@ test.describe('Chat WebSocket — painel atual', () => {
     });
   });
 
-  test('captura de tela existe e cancelar não envia nada', async ({ page }) => {
-    await expect(page.getByRole('button', { name: /ANALISAR TELA/ })).toBeVisible();
+  test('captura de tela existe e cancelar não abre o editor', async ({ page }) => {
+    await expect(page.getByRole('button', { name: /CAPTURAR TELA/ })).toBeVisible();
 
-    page.on('dialog', (dialog) => dialog.dismiss());
-    await page.getByRole('button', { name: /ANALISAR TELA/ }).click();
+    // Simula o cancelamento no seletor nativo do navegador.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          ...(navigator.mediaDevices ?? {}),
+          getDisplayMedia: () => Promise.reject(new DOMException('cancelada', 'AbortError')),
+        },
+      });
+    });
+    await page.getByRole('button', { name: /CAPTURAR TELA/ }).click();
 
-    // Sem consentimento não há imagem pendente nem erro.
-    await expect(page.getByRole('button', { name: /ANALISAR TELA/ })).toBeVisible();
+    // Cancelamento mostra aviso claro e não abre uma janela vazia.
+    await expect(page.getByRole('alert')).toContainText('Captura cancelada');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByPlaceholder(INPUT)).toBeVisible();
-    await expect(page.getByRole('alert')).toHaveCount(0);
   });
 });

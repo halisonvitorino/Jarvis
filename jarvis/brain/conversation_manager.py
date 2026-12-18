@@ -168,6 +168,7 @@ class ConversationManager:
                 session_manager=self.session_manager,
                 min_relevance=settings.memory_min_relevance,
                 timeout=settings.memory_search_timeout_seconds,
+                embedding_model=settings.embedding_model,
             )
 
         # O roteador aprende os modelos do registro: um provedor novo já resolve

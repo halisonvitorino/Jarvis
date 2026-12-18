@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CAPTURE_CHUNK_SAMPLES,
   CAPTURE_RATE,
+  WAKE_CHUNK_SAMPLES,
   resample,
   startCapture,
+  startWakeCapture,
   type AudioContextLike,
   type CaptureMessage,
   type ScriptProcessorLike,
@@ -208,6 +210,33 @@ describe("startCapture", () => {
     if (resultado.ok) return;
     expect(resultado.message).toContain("bloqueou o microfone");
     expect(sink).not.toHaveBeenCalled();
+  });
+
+  it("pré-escuta envia blocos de amostras para a Wake Word", async () => {
+    const mensagens: CaptureMessage[] = [];
+    const contexto = new ContextoFalso();
+    const parar = vi.fn();
+    const resultado = await startWakeCapture({
+      media: microfone(parar),
+      sink: (mensagem) => mensagens.push(mensagem),
+      context: contexto,
+    });
+
+    expect(resultado.ok).toBe(true);
+    if (!resultado.ok) return;
+
+    contexto.entregar(Array.from({ length: WAKE_CHUNK_SAMPLES + 100 }, () => 0.25));
+
+    expect(mensagens.length).toBe(1);
+    expect(mensagens[0]?.["type"]).toBe("audio");
+    const audio = mensagens[0]?.["audio"];
+    expect(Array.isArray(audio)).toBe(true);
+    expect((audio as number[]).length).toBe(WAKE_CHUNK_SAMPLES);
+    expect((audio as number[])[0]).toBe(0.25);
+
+    resultado.capture.stop();
+    expect(parar).toHaveBeenCalledTimes(1);
+    expect(contexto.fechado).toBe(1);
   });
 
   it("sem AudioContext libera as faixas e avisa", async () => {

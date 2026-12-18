@@ -122,6 +122,24 @@ def test_nao_fecha_o_proprio_jarvis(tmp_path: Path) -> None:
         processes.close_program(os.getpid(), policy, confirm=True, run=_run(""))
 
 
+def test_nao_fecha_o_processo_pai(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+    parent = os.getppid()
+    if parent in (0, os.getpid()):
+        pytest.skip("Sem processo pai válido neste ambiente")
+
+    with pytest.raises(ValueError):
+        processes.close_program(parent, policy, confirm=True, run=_run(""))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PIDs do núcleo existem só no Windows")
+def test_nao_fecha_pid_do_nucleo_do_windows(tmp_path: Path) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ValueError):
+        processes.close_program(4, policy, confirm=True, run=_run(""))
+
+
 def test_fecha_processo_sem_confirmacao(tmp_path: Path) -> None:
     policy = _policy(tmp_path)
 

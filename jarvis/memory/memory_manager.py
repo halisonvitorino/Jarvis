@@ -41,28 +41,37 @@ PROFILE_CONTEXT_FIELDS = ("nome", "preferencias")
 #: Limite de caracteres do bloco de perfil enviado ao modelo (B-01).
 PROFILE_CONTEXT_MAX_CHARS = 600
 
-# Embedding model loaded lazily to avoid heavy import at startup.
+#: Modelo de embeddings padrão: multilíngue (384 dimensões), bom em português.
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+# Embedding models loaded lazily to avoid heavy import at startup.
 # The import of ``sentence_transformers`` takes about 25 s on Windows. The lock
-# keeps two threads from loading the model at the same time.
-_embedding_model = None
+# keeps two threads from loading a model at the same time.
+_embedding_models: dict[str, Any] = {}
 _embedding_model_lock = Lock()
 
 
-def _load_embedding_model() -> Any:
-    """Return the embedding model, loading it one time.
+def _load_embedding_model(model_name: Optional[str] = None) -> Any:
+    """Return the embedding model, loading it one time per model name.
+
+    Args:
+        model_name: Nome do modelo em ``sentence-transformers``. Sem ele, usa
+            o padrão multilíngue de :data:`DEFAULT_EMBEDDING_MODEL`.
 
     Returns:
-        The ``SentenceTransformer`` instance for 'all-MiniLM-L6-v2'.
+        The ``SentenceTransformer`` instance for the chosen model.
 
     Raises:
         RuntimeError: If ``sentence-transformers`` is not installed.
     """
-    global _embedding_model
-    if _embedding_model is not None:
-        return _embedding_model
+    name = model_name or DEFAULT_EMBEDDING_MODEL
+    cached = _embedding_models.get(name)
+    if cached is not None:
+        return cached
 
     with _embedding_model_lock:
-        if _embedding_model is None:
+        cached = _embedding_models.get(name)
+        if cached is None:
             try:
                 from sentence_transformers import SentenceTransformer
             except ImportError as exc:
@@ -72,13 +81,14 @@ def _load_embedding_model() -> Any:
                     "Install with: pip install sentence-transformers"
                 ) from exc
 
-            _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-            logger.info("Embedding model 'all-MiniLM-L6-v2' loaded")
+            cached = SentenceTransformer(name)
+            _embedding_models[name] = cached
+            logger.info("Embedding model '%s' loaded", name)
 
-    return _embedding_model
+    return cached
 
 
-def warm_up_embeddings() -> bool:
+def warm_up_embeddings(model_name: Optional[str] = None) -> bool:
     """Load the embedding model before the first chat turn.
 
     The import of ``sentence_transformers`` plus the model load takes about
@@ -91,7 +101,7 @@ def warm_up_embeddings() -> bool:
     """
     start = time.perf_counter()
     try:
-        _load_embedding_model()
+        _load_embedding_model(model_name)
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning("Embedding warm-up failed: %s", type(exc).__name__)
         return False
@@ -113,6 +123,7 @@ class MemoryManager:
         user_id: str = PROFILE_KEY,
         min_relevance: Optional[float] = None,
         timeout: Optional[float] = None,
+        embedding_model: Optional[str] = None,
     ) -> None:
         self.memory = MemoryStore(storage_dir)
         # Injeção explícita: o caminho vem da configuração do app (C-01/N1).
@@ -122,6 +133,11 @@ class MemoryManager:
         self.user_id = str(user_id)
         self.min_relevance = min_relevance
         self.timeout = timeout
+        self.embedding_model = (
+            embedding_model
+            or get_settings().embedding_model
+            or DEFAULT_EMBEDDING_MODEL
+        )
         logger.info(
             "MemoryManager initialized with storage at %s (vector store %s)",
             self.memory.storage_dir,
@@ -146,7 +162,46 @@ class MemoryManager:
                 raise MemoryStoreError(
                     f"Falha ao abrir o armazenamento vetorial ({type(exc).__name__})."
                 ) from exc
+        self._sync_embedding_model(self._vector_store)
         return self._vector_store
+
+    def sync_embedding_index(self) -> int:
+        """Carrega o modelo atual e garante que o índice vetorial usa esse modelo.
+
+        Reindexa a coleção se o modelo mudou (B-02). Chamado no warm-up do app
+        para tirar a reindexação do primeiro turno de chat.
+        """
+        return int(self.vs.count())
+
+    def _sync_embedding_model(self, store: VectorStore) -> None:
+        """Reindexa o índice quando o modelo de embeddings mudou (B-02)."""
+        get_model = getattr(store, "get_embedding_model", None)
+        set_model = getattr(store, "set_embedding_model", None)
+        update = getattr(store, "update_embeddings", None)
+        if get_model is None or set_model is None or update is None:
+            return
+        current = get_model()
+        if current == self.embedding_model:
+            return
+        items = store.get_all_items()
+        ids = list(items.get("ids") or [])
+        if not ids:
+            set_model(self.embedding_model)
+            return
+        documents = [str(doc or "") for doc in (items.get("documents") or [])]
+        if len(documents) != len(ids):
+            raise MemoryStoreError(
+                "Índice vetorial inconsistente para reindexar (B-02)."
+            )
+        embeddings = self._create_embeddings(documents)
+        update(ids, embeddings)
+        set_model(self.embedding_model)
+        logger.info(
+            "Índice vetorial reindexado: %d itens (%s -> %s)",
+            len(ids),
+            current or "desconhecido",
+            self.embedding_model,
+        )
 
     @vs.setter
     def vs(self, value: VectorStore) -> None:
@@ -443,10 +498,18 @@ class MemoryManager:
         logger.debug("Semantic search returned %d results", len(matches))
         return matches
 
+    def _create_embeddings(self, texts: List[str]) -> List[List[float]]:
+        """Cria embeddings de vários textos com o modelo configurado (B-02)."""
+        if not texts:
+            return []
+        model = _load_embedding_model(self.embedding_model)
+        vectors = model.encode(texts, convert_to_numpy=True)
+        return [vector.tolist() for vector in vectors]
+
     def _create_embedding(self, text: str) -> List[float]:
         """Create a real embedding from text using sentence-transformers.
 
-        Loads the all-MiniLM-L6-v2 model lazily on first use and caches it.
+        Loads the configured multilingual model lazily on first use and caches it.
 
         Args:
             text: Input text to embed
@@ -454,6 +517,4 @@ class MemoryManager:
         Returns:
             List of floating point values representing the embedding (384 dimensions)
         """
-        model = _load_embedding_model()
-        embedding = model.encode(text, convert_to_numpy=True)
-        return embedding.tolist()
+        return self._create_embeddings([text])[0]

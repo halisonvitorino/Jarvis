@@ -229,13 +229,14 @@ def build_http_router(
 
         image = _shrink_png(image, MAX_IMAGE_BYTES)
         width, height = _png_size(image)
+        content: dict[str, Any] = {
+            "image": base64.b64encode(image).decode("ascii"),
+            "width": width,
+            "height": height,
+            "format": "png",
+        }
         return JSONResponse(
-            content={
-                "image": base64.b64encode(image).decode("ascii"),
-                "width": width,
-                "height": height,
-                "format": "png",
-            },
+            content=content,
             headers={"Cache-Control": "no-store"},
         )
 
@@ -245,7 +246,7 @@ def build_http_router(
         detector = wake_word_provider()
         return {
             "available": detector is not None,
-            "listening": bool(getattr(detector, "_is_listening", False)),
+            "listening": bool(getattr(detector, "is_listening", False)),
             "phrase": current_settings.wake_word_phrase,
         }
 

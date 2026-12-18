@@ -32,6 +32,7 @@ Status: concluída e validada.
 - [x] Criar tratamento global de erros
 - [x] Criar SQLite inicial
 - [x] Criar testes básicos
+- [x] Comando único para subir back e front (`python scripts/start_dev.py`) - Concluído em 17/12/2026 (item 5 das pendências)
 
 Nota: o FastAPI fica na PHASE 1; a Fase 0 encerra com a base estável e validada.
 
@@ -138,8 +139,8 @@ Adicionar comunicação por voz ao Jarvis.
 - [x] Conversação por voz - integração com ConversationManager em jarvis/voice/voice_conversation.py
 - [x] Utilitários de áudio - gravação, conversão, validação em jarvis/voice/audio_utils.py
 - [x] Testes de voz - suíte completa em tests/test*voice*\*.py (mocks para todos os motores)
-- [ ] Interrupção por voz - Pendente para ajuste futuro (depende de hardware de áudio)
-- [ ] Command Queue - Pendente para ajuste futuro (depende de hardware de áudio)
+- [x] Interrupção por voz - Concluída em 16/12/2026 (falar ou escrever durante a resposta corta a fala)
+- [x] Command Queue - Concluída em 16/12/2026 (fila FIFO limitada em VoiceConversation; comandos rodam um por vez)
 
 ## Módulos Criados
 
@@ -188,8 +189,8 @@ Permitir interação por voz.
 ## Conversação
 
 - [x] Conversação contínua (VoiceConversation com start/stop)
-- [ ] Interrupção por voz - Pendente para ajuste futuro
-- [ ] Fila de comandos - Pendente para ajuste futuro
+- [x] Interrupção por voz - Concluída em 16/12/2026
+- [x] Fila de comandos - Concluída em 16/12/2026 (fila FIFO limitada em VoiceConversation; comandos rodam um por vez)
 
 ---
 
@@ -205,7 +206,7 @@ escopo daquela rodada.
 ## Captura
 
 - [x] Screenshot - Implementado em jarvis/vision/screenshot.py
-- [ ] Captura de janela específica
+- [x] Captura de janela específica - Concluído em 17/12/2026 (item 6 das pendências) e simplificado no mesmo dia: a captura usa o seletor nativo do navegador (`getDisplayMedia`), que já permite escolher tela, janela ou aba; os controles 🪟 JANELAS, o seletor de janelas, 📷 CAPTURAR JANELA, `GET /api/vision/windows` e o `window_id` do backend foram removidos; editor de captura com recorte por oito alças, caneta, seta, retângulo, desfoque por pixelização, texto, desfazer/refazer, copiar, baixar PNG e concluir
 - [ ] Captura de múltiplos monitores
 
 ## OCR

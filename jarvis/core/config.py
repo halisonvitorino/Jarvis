@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     memory_search_timeout_seconds: float = Field(default=10.0, gt=0)
     memory_min_relevance: float = Field(default=1.5, ge=0)
     memory_max_results: int = Field(default=5, ge=1, le=20)
+    #: Modelo de embeddings. O padrão é multilíngue (funciona em português).
+    embedding_model: str = Field(
+        default="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    )
 
     # Voz (STT) e visão: usados pelas rotas de áudio e captura.
     stt_model_size: str = Field(default="base")

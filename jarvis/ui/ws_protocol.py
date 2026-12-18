@@ -16,7 +16,7 @@ SUPPORTED_VERSIONS = (1,)
 MAX_WS_MESSAGE_BYTES = 65536
 
 SERVER_MESSAGE_TYPES = frozenset(
-    {"hello", "state", "transcript", "caption", "audio", "error", "pong"}
+    {"hello", "state", "transcript", "caption", "audio", "error", "pong", "wake"}
 )
 
 #: Tipos que o cliente pode enviar. Cada endpoint aceita um subconjunto.

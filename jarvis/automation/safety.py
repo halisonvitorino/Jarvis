@@ -12,6 +12,7 @@ Cada ação é registrada em ``system_events`` e no log da aplicação.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,8 +131,10 @@ class SafetyPolicy:
         bases = self.allowed_dirs()
         if not bases:
             raise PathNotAllowed("Nenhuma pasta de automação está permitida.")
+        raw = Path(text)
+        if not raw.is_absolute() and ".." in re.split(r"[\\/]+", text):
+            raise PathNotAllowed("O caminho não pode conter '..'.")
         try:
-            raw = Path(text)
             if raw.is_absolute():
                 candidate = raw.resolve()
             else:

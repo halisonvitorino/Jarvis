@@ -99,6 +99,34 @@ def test_dispatch_recusa_click_sem_coordenadas(tmp_path: Path, backend) -> None:
     assert backend.calls == []
 
 
+def test_texto_vazio_ou_longo(tmp_path: Path, backend) -> None:
+    policy = _policy(tmp_path)
+
+    with pytest.raises(ValueError):
+        input_control.type_text("", policy)
+    with pytest.raises(ValueError):
+        input_control.type_text("x" * 4001, policy)
+    assert backend.calls == []
+
+
+def test_scroll_fora_do_intervalo(tmp_path: Path, backend) -> None:
+    policy = _policy(tmp_path)
+
+    for amount in (-101, 101):
+        with pytest.raises(ValueError):
+            input_control.scroll(amount, policy)
+    assert backend.calls == []
+
+
+def test_cliques_invalidos(tmp_path: Path, backend) -> None:
+    policy = _policy(tmp_path)
+
+    for clicks in (0, 4):
+        with pytest.raises(ValueError):
+            input_control.click(10, 20, policy, clicks=clicks)
+    assert backend.calls == []
+
+
 def test_dispatch_recusa_acao_desconhecida(tmp_path: Path, backend) -> None:
     policy = _policy(tmp_path)
 

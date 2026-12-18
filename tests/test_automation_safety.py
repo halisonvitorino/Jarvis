@@ -66,6 +66,17 @@ def test_caminho_relativo_com_a_pasta_nao_duplica(tmp_path: Path) -> None:
     assert resolved == (PROJECT_ROOT / "data" / "automation" / "nota.txt").resolve()
 
 
+def test_caminho_relativo_com_dotdot_e_prefixo_e_recusado(tmp_path: Path) -> None:
+    policy = SafetyPolicy(
+        _settings(tmp_path, automation_allowed_dirs=[Path("data/automation")])
+    )
+
+    with pytest.raises(PathNotAllowed):
+        policy.resolve_path("data/automation/../../fora.txt")
+    with pytest.raises(PathNotAllowed):
+        policy.resolve_path("sub/../nota.txt")
+
+
 def test_caminho_fora_da_pasta_permitida(tmp_path: Path) -> None:
     policy = SafetyPolicy(_settings(tmp_path))
 

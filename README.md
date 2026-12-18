@@ -125,6 +125,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_MEMORY_SEARCH_TIMEOUT_SECONDS` | `10` | Prazo de uma busca vetorial                    |
 | `JARVIS_MEMORY_MIN_RELEVANCE` | `1.5`        | Distância máxima aceita na busca semântica        |
 | `JARVIS_MEMORY_MAX_RESULTS` | `5`            | Memórias recuperadas por turno                    |
+| `JARVIS_EMBEDDING_MODEL`  | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (multilíngue) |
 | `JARVIS_WAKE_WORD_ENABLED` | `false`         | Liga a escuta da Wake Word na inicialização       |
 | `JARVIS_WAKE_WORD_PHRASE`  | `jarvis`        | Palavra de ativação                               |
 | `JARVIS_AUTOMATION_ENABLED` | `false`        | Liga as rotas de controle do computador            |
@@ -148,11 +149,18 @@ opcional `pyautogui` vem no extra `automation`.
 A voz usa `faster-whisper` para transcrever e `piper-tts` para sintetizar.
 O navegador captura o microfone e envia blocos de 250 ms ao servidor.
 O servidor devolve o WAV em `POST /api/voice/speak`. O navegador reproduz.
-A captura de tela exige confirmação do usuário: o botão **ANALISAR TELA** pede
-confirmação, chama `POST /api/vision/capture` e envia a imagem no próximo turno
-de `/api/chat`. A **Wake Word** aparece na barra de controles e alterna por
-`POST /api/voice/wake-word`; ela só existe quando
-`JARVIS_WAKE_WORD_ENABLED=true`. Veja
+O botão **CAPTURAR TELA** abre o seletor nativo do navegador
+(`getDisplayMedia`): o usuário escolhe tela, janela ou aba e o primeiro quadro
+vira uma imagem estática; as faixas de mídia são encerradas na hora. O editor
+permite recortar a área, fazer anotações (caneta, seta, retângulo, desfoque e
+texto), copiar, baixar PNG ou concluir; a imagem final fica pendente e é
+enviada no próximo turno de `/api/chat`. A
+**Wake Word** aparece na barra de controles e alterna por
+`POST /api/voice/wake-word`. O detector existe sempre; com a escuta ligada, o
+navegador envia janelas de áudio a `/ws/voice` (só em memória) e o servidor
+detecta a palavra. Ao detectar, a interface responde e abre a captura do
+comando. `JARVIS_WAKE_WORD_ENABLED=true`
+faz a escuta começar ligada na inicialização. Veja
 [docs/protocolo-ws.md](docs/protocolo-ws.md) e
 [docs/contrato-http.md](docs/contrato-http.md).
 A variável de build `VITE_JARVIS_BROWSER_STT=1` liga a transcrição do

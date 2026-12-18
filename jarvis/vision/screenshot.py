@@ -2,7 +2,7 @@
 Screenshot capture module for J.A.R.V.I.S.
 
 Uses mss (Multi-Screen Shot Tool) for fast screen capture.
-Supports full screen, specific monitor, and specific window capture.
+Supports full screen and specific monitor capture.
 
 Princípios ASD-STE100:
 - Código direto e claro, sem ambiguidade
@@ -15,7 +15,8 @@ Princípios ASD-STE100:
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Optional, Tuple, Dict, Any
+from typing import Any, Dict, Optional
+
 
 logger = logging.getLogger(__name__)
 

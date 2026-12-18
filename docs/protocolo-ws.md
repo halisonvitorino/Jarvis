@@ -75,6 +75,7 @@ Nenhum arquivo de áudio vai para `data/`.
 | `transcript` | `text`, `client_id` (eco)                                                                      | `/ws/chat`  |
 | `caption`    | `text` (acumulado), `final` (bool)                                                              | `/ws/chat`  |
 | `audio`       | `rms` (0..1), `bands` (array 0..1), `pitch` (Hz, opcional); em `/ws/voice` também `speaking`, `thinking` | ambos |
+| `wake`        | `phrase` (palavra detectada)                                                                  | `/ws/voice` |
 | `error`       | `code`, `message`                                                                              | ambos       |
 | `pong`        | —                                                                                              | ambos       |
 
@@ -105,7 +106,23 @@ O servidor **não** toca áudio. O cliente pede o WAV em
 
 Sem áudio, o envelope tem `rms: 0` e `bands: []`. A esfera fica em repouso.
 
-### 4.3 Códigos de erro
+### 4.3 Interrupção por voz
+
+Enquanto o JARVIS fala (`state: speaking` e quadros `audio`), uma entrada nova
+corta a fala do turno atual:
+
+- `audio_start` no `/ws/chat` interrompe a fala e responde `state: listening`.
+- `user_text` no `/ws/chat` interrompe a fala e segue com `state: thinking` e
+  `transcript` do texto novo.
+
+O turno interrompido para de enviar quadros `audio` e **não** envia `state:
+idle` nem `audio` de repouso. O estado de fala do detector de Wake Word
+(`set_assistant_speaking`) volta a `false` na hora. No navegador, dizer
+"Jarvis" durante a fala (com a Wake Word ligada) ou tocar em FALAR cala o
+áudio e abre a captura do comando novo; um texto novo enviado também cala o
+áudio.
+
+### 4.4 Códigos de erro
 
 | `code`                 | Quando                                                      | Fecha a conexão? |
 | ---------------------- | ----------------------------------------------------------- | ---------------- |
@@ -135,7 +152,7 @@ socket.
 | Rota                     | Corpo                                          | Resposta                                  |
 | ------------------------ | ---------------------------------------------- | ----------------------------------------- |
 | `POST /api/voice/speak`  | `{"text": "..."}` (até 2.000 caracteres)        | `audio/wav` com `Cache-Control: no-store`  |
-| `POST /api/vision/capture` | `{"monitor": 1, "confirm": true}`              | `{"image", "width", "height", "format"}`   |
+| `POST /api/vision/capture` | `{"monitor": 1, "confirm": true}` | `{"image", "width", "height", "format"}` |
 | `POST /api/chat`          | `session_id`, `message`, `image` (base64), `image_mime` | resposta do turno                   |
 
 - `/api/voice/speak` devolve `503`/`tts_unavailable` sem o Piper.
@@ -199,8 +216,19 @@ terceiros ficam no log do servidor, nunca no envelope (N4/D-04).
 
 ### Captura de tela e Wake Word
 
-- A interface pede confirmação, chama `POST /api/vision/capture` e envia a
-  imagem no turno seguinte de `/api/chat` (D-03). Nada é gravado em disco.
+- A interface captura a tela pelo seletor nativo do navegador
+  (`getDisplayMedia`), abre o editor e envia a imagem final no turno seguinte
+  de `/api/chat` (D-03). Nada é gravado em disco. `POST /api/vision/capture`
+  continua disponível para captura por monitor.
 - `GET /api/voice/wake-word` informa `available`/`listening`; o `POST`
-  correspondente liga e desliga a escuta (D-02). Durante o TTS o detector é
-  pausado (`set_assistant_speaking`) para o próprio áudio não disparar a palavra.
+  correspondente liga e desliga a escuta (D-02). O detector é criado sempre na
+  inicialização; `JARVIS_WAKE_WORD_ENABLED=true` só faz a escuta começar
+  ligada. Durante o TTS o detector é pausado (`set_assistant_speaking`) para o
+  próprio áudio não disparar a palavra.
+- Com a escuta ligada, o cliente envia blocos `audio` a `/ws/voice`. O
+  servidor junta as amostras em memória (janela de 1,5 s, avanço de 0,75 s),
+  transcreve cada janela e compara com a palavra de ativação. Duas janelas
+  seguidas acionam o detector (cooldown de 3 s). Ao acionar, o servidor envia
+  `{ "v": 1, "type": "wake", "phrase": "jarvis" }` no mesmo socket, e a
+  interface abre a captura do comando em `/ws/chat`. Nada é gravado em disco.
+  Sem `audio` recebido, o detector não dispara.
