@@ -221,11 +221,16 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 - Captura de janela específica - Concluída em 17/12/2026 (item 6 das pendências) e simplificada no mesmo dia: o botão CAPTURAR TELA usa o seletor nativo do navegador (`getDisplayMedia`), que já permite escolher tela, janela ou aba, e abre o editor de captura (recorte com oito alças, caneta, seta, retângulo, desfoque por pixelização, texto, desfazer/refazer, remover última, copiar imagem, baixar PNG e concluir); a imagem final fica pendente para o próximo turno de `/api/chat`; a lista de janelas do backend (`GET /api/vision/windows`, `window_id` em `POST /api/vision/capture`) e os controles JANELAS, seletor de janelas e CAPTURAR JANELA foram removidos
 
+- Captura de múltiplos monitores - Concluída em 18/12/2026 (item 7 das pendências): `ScreenCapture` lista monitores, captura todos combinados (índice 0) ou um monitor específico e recusa índice inválido; `GET /api/vision/monitors` devolve monitores e área combinada; `POST /api/vision/capture` aceita `monitor: 0` (todos) ou 1..N; botão 🖥 MONITORES na interface abre o seletor e manda a captura para o editor
+
+### Concluído (itens das pendências)
+
+- Tesseract como alternativa de OCR - Concluído em 20/12/2026 (item 8 das pendências): `TesseractProcessor` em `jarvis/vision/ocr.py` usa `pytesseract` e devolve `OCRResult` igual ao EasyOCR; agrupa palavras em linhas com confiança média; localiza o executável no PATH, em `JARVIS_TESSERACT_CMD` ou nos caminhos padrão do Windows; devolve `OCRProcessingError` claro quando o pacote ou o programa falta; testes em `tests/test_vision_ocr.py`
+
+- Leitura de documentos - Concluída em 20/12/2026 (item 9 das pendências): `DocumentReader` em `jarvis/vision/document_reader.py` lê PDF (`pypdf`), DOCX (`python-docx` com parágrafos e tabelas) e texto (TXT, MD, CSV, JSON, LOG, XML, com fallback cp1252); `/api/chat` aceita `document` em base64 e `document_name`, extrai o texto, limita a 5 MiB e 10.000 caracteres e o envia ao modelo; botão 📄 DOCUMENTO na interface; testes em `tests/test_vision_documents.py`
+
 ### Pendente
 
-- Captura de múltiplos monitores
-- Tesseract como alternativa de OCR
-- Leitura de documentos
 - Identificação de elementos visuais
 - Interpretação de telas
 - Integração com Memory System para busca visual

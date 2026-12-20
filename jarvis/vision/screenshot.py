@@ -15,7 +15,7 @@ Princípios ASD-STE100:
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 
 class ScreenshotError(Exception):
     """Erro específico do modulo de captura de tela."""
+
+
+class InvalidMonitorError(ScreenshotError):
+    """O índice de monitor pedido não existe."""
 
 
 class ScreenCapture:
@@ -62,6 +66,9 @@ class ScreenCapture:
     def capture_full(self) -> bytes:
         """Capture the full screen (all monitors combined).
 
+        O índice 0 do mss é a área virtual que contém todos os monitores,
+        inclusive os que têm coordenadas negativas.
+
         Returns:
             Raw bytes of the screenshot in PNG format.
 
@@ -70,7 +77,7 @@ class ScreenCapture:
         """
         try:
             with self._capturador() as sct:
-                screenshot = sct.grab(self._get_monitor(sct))
+                screenshot = sct.grab(sct.monitors[0])
                 # Convert to PNG bytes
                 png_bytes = self.mss.tools.to_png(
                     screenshot.rgb,
@@ -81,6 +88,37 @@ class ScreenCapture:
         except Exception as exc:
             logger.error("Failed to capture full screen: %s", exc)
             raise ScreenshotError(f"Falha ao capturar tela completa: {exc}") from exc
+
+    def list_monitors(self) -> list[dict[str, Any]]:
+        """Lista os monitores disponíveis (índice 1 = principal).
+
+        O índice 0 do mss (todos os monitores combinados) não entra na lista;
+        ele é devolvido à parte pela rota como ``combined``.
+
+        Returns:
+            Lista de dicionários com ``index``, ``left``, ``top``, ``width``,
+            ``height`` e ``primary``.
+
+        Raises:
+            ScreenshotError: Se não for possível consultar os monitores.
+        """
+        try:
+            with self._capturador() as sct:
+                monitors = list(sct.monitors)[1:]
+        except Exception as exc:
+            logger.error("Failed to list monitors: %s", exc)
+            raise ScreenshotError(f"Falha ao listar monitores: {exc}") from exc
+        return [
+            {
+                "index": index,
+                "left": int(monitor["left"]),
+                "top": int(monitor["top"]),
+                "width": int(monitor["width"]),
+                "height": int(monitor["height"]),
+                "primary": index == 1,
+            }
+            for index, monitor in enumerate(monitors, start=1)
+        ]
 
     def capture_monitor(self, monitor_index: Optional[int] = None) -> bytes:
         """Capture a specific monitor.
@@ -98,13 +136,27 @@ class ScreenCapture:
         idx = monitor_index if monitor_index is not None else self.monitor_index
         try:
             with self._capturador() as sct:
-                screenshot = sct.grab(sct.monitors[idx])
+                monitors = sct.monitors
+                if isinstance(idx, bool) or not isinstance(idx, int):
+                    raise InvalidMonitorError(
+                        f"Índice de monitor inválido: {idx!r}."
+                    )
+                if idx < 0 or idx >= len(monitors):
+                    last = len(monitors) - 1
+                    raise InvalidMonitorError(
+                        f"Monitor {idx} não existe. "
+                        f"Use 0 (todos os monitores) ou de 1 a {last}."
+                    )
+                screenshot = sct.grab(monitors[idx])
                 png_bytes = self.mss.tools.to_png(
                     screenshot.rgb,
                     screenshot.size,
                 )
             logger.debug("Monitor %d capture successful: %dx%d", idx, *screenshot.size)
             return png_bytes
+        except InvalidMonitorError:
+            logger.warning("Monitor index %s out of range", idx)
+            raise
         except Exception as exc:
             logger.error("Failed to capture monitor %d: %s", idx, exc)
             raise ScreenshotError(f"Falha ao capturar monitor {idx}: {exc}") from exc
@@ -141,15 +193,6 @@ class ScreenCapture:
         except Exception as exc:
             logger.error("Failed to capture region [%d,%d,%d,%d]: %s", x, y, width, height, exc)
             raise ScreenshotError(f"Falha ao capturar região [{x},{y},{width},{height}]: {exc}") from exc
-
-    def _get_monitor(self, sct: Any) -> Dict[str, int]:
-        """Get the monitor dictionary for the configured monitor index."""
-        monitors = sct.monitors
-        if self.monitor_index < len(monitors):
-            return monitors[self.monitor_index]
-        # Fall back to primary monitor (index 1)
-        logger.warning("Monitor index %d out of range, using primary (1)", self.monitor_index)
-        return monitors[1]
 
     def save_screenshot(self, filepath: str, monitor_index: Optional[int] = None) -> str:
         """Capture and save screenshot to file.

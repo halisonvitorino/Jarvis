@@ -12,6 +12,7 @@ import pytest
 from jarvis.voice.wake_word import (
     MAX_PENDING_WINDOWS,
     REQUIRED_HITS,
+    TranscriptWakeWordProvider,
     WakeWordDetector,
     WakeWordError,
     WakeWordProvider,
@@ -56,6 +57,25 @@ def _detector(scores: list[float], clock: Relogio | None = None):
 
 def test_interface_do_provedor_aceita_o_detector() -> None:
     assert isinstance(ProvedorFalso([1.0]), WakeWordProvider)
+
+
+def test_provedor_de_transcricao_orienta_o_stt_com_a_palavra() -> None:
+    class SttComPrompt:
+        def __init__(self) -> None:
+            self.prompt = None
+
+        def transcribe_from_bytes(
+            self, wav: bytes, sample_rate: int, initial_prompt: str | None = None
+        ) -> str:
+            self.prompt = initial_prompt
+            return "Jarvis."
+
+    stt = SttComPrompt()
+    provider = TranscriptWakeWordProvider(stt=stt, wake_words=["jarvis"])
+
+    assert provider.detect([0.0] * 16) == 1.0
+    assert stt.prompt is not None
+    assert "Jarvis" in stt.prompt
 
 
 def test_duas_deteccoes_seguidas_acionam_uma_vez() -> None:

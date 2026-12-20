@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   VOICE_LANG,
+  containsWakePhrase,
   createRecognition,
+  createWakeRecognition,
   ensureMicrophoneAccess,
   isRecognitionSupported,
   isSpeechSupported,
@@ -71,6 +73,39 @@ describe("createRecognition", () => {
     const win: VoiceWindowLike = { webkitSpeechRecognition: recognitionCtor(instance) };
 
     expect(createRecognition(win)).not.toBeNull();
+  });
+});
+
+describe("createWakeRecognition", () => {
+  it("devolve null quando o navegador não tem a API", () => {
+    expect(createWakeRecognition({})).toBeNull();
+    expect(createWakeRecognition(undefined)).toBeNull();
+  });
+
+  it("configura o reconhecedor contínuo para a Wake Word", () => {
+    const instance = fakeRecognition();
+    const win: VoiceWindowLike = { webkitSpeechRecognition: recognitionCtor(instance) };
+
+    const created = createWakeRecognition(win);
+
+    expect(created).not.toBeNull();
+    expect(created?.lang).toBe(VOICE_LANG);
+    expect(created?.continuous).toBe(true);
+    expect(created?.interimResults).toBe(true);
+  });
+});
+
+describe("containsWakePhrase", () => {
+  it("aceita a palavra com acento, maiúsculas e pontuação", () => {
+    expect(containsWakePhrase("Jarvis", "jarvis")).toBe(true);
+    expect(containsWakePhrase("ei, Járvis!", "jarvis")).toBe(true);
+    expect(containsWakePhrase("JARVIS, que horas são", "jarvis")).toBe(true);
+  });
+
+  it("exige a palavra inteira", () => {
+    expect(containsWakePhrase("jardins", "jarvis")).toBe(false);
+    expect(containsWakePhrase("", "jarvis")).toBe(false);
+    expect(containsWakePhrase("jarvis", "")).toBe(false);
   });
 });
 

@@ -143,8 +143,14 @@ class FakeSTT:
         self.timeout_seconds = timeout_seconds
         self.calls: list[tuple[int, int]] = []
 
-    def transcribe_from_bytes(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
+    def transcribe_from_bytes(
+        self,
+        audio_bytes: bytes,
+        sample_rate: int = 16000,
+        initial_prompt: str | None = None,
+    ) -> str:
         self.calls.append((len(audio_bytes), sample_rate))
+        self.last_prompt = initial_prompt
         if self.delay:
             time.sleep(self.delay)
         if self.error is not None:

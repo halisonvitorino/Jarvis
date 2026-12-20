@@ -28,6 +28,9 @@ class ChatRequest(BaseModel):
     # D-007: imagem opcional em base64 e o tipo MIME dela.
     image: str | None = Field(default=None, max_length=16_000_000)
     image_mime: str | None = Field(default=None, max_length=64)
+    # Item 9: documento opcional em base64 e o nome com extensão.
+    document: str | None = Field(default=None, max_length=8_000_000)
+    document_name: str | None = Field(default=None, max_length=255)
 
     @field_validator("message")
     @classmethod
@@ -61,7 +64,7 @@ class WakeWordRequest(BaseModel):
 class CaptureRequest(BaseModel):
     """Pedido de captura de tela (D-006)."""
 
-    monitor: int = Field(default=1, ge=0, le=8)
+    monitor: int = Field(default=1, ge=0, le=64)
     confirm: bool = Field(default=False)
     session_id: str | None = Field(default=None, max_length=64)
 

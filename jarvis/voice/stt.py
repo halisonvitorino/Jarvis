@@ -179,13 +179,18 @@ class SpeechToText:
             raise STTError(f"Falha ao transcrever áudio: {exc}") from exc
 
     def transcribe_from_bytes(
-        self, audio_bytes: bytes, sample_rate: int = WHISPER_SAMPLE_RATE
+        self,
+        audio_bytes: bytes,
+        sample_rate: int = WHISPER_SAMPLE_RATE,
+        initial_prompt: Optional[str] = None,
     ) -> str:
         """Transcreve áudio em memória.
 
         Args:
             audio_bytes: Dados de áudio em formato WAV.
             sample_rate: Taxa esperada pelo chamador. A taxa real vem do WAV.
+            initial_prompt: Texto de apoio que orienta a transcrição (por
+                exemplo a palavra de ativação na wake word).
 
         Returns:
             Texto transcrito. Devolve texto vazio quando não há fala.
@@ -216,6 +221,7 @@ class SpeechToText:
                 samples,
                 language=self.language,
                 vad_filter=True,
+                initial_prompt=initial_prompt,
             )
             text = " ".join(segment.text for segment in segments)
             logger.debug(

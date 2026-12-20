@@ -72,10 +72,10 @@ aponta para a API — nenhum ajuste de URL é necessário. Pare com Ctrl+C.
 As URLs do backend vêm de variáveis de build (nunca literais no código).
 Em desenvolvimento, `.env.development` define os valores de 8001:
 
-| Variável          | Padrão                          | Uso                                  |
-| ----------------- | ------------------------------- | ------------------------------------ |
-| `VITE_JARVIS_API` | `window.location.origin`        | base das chamadas HTTP (`/api/...`)  |
-| `VITE_JARVIS_WS`  | derivada de `VITE_JARVIS_API`   | URL do `/ws/chat`                    |
+| Variável          | Padrão                        | Uso                                 |
+| ----------------- | ----------------------------- | ----------------------------------- |
+| `VITE_JARVIS_API` | `window.location.origin`      | base das chamadas HTTP (`/api/...`) |
+| `VITE_JARVIS_WS`  | derivada de `VITE_JARVIS_API` | URL do `/ws/chat`                   |
 
 A API libera CORS e `connect-src` do CSP apenas para origens de loopback
 (`localhost` / `127.0.0.1`, qualquer porta), e o protocolo WebSocket é
@@ -103,37 +103,37 @@ inicia sem chave e o provedor sem chave é apenas ignorado.
 
 Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arquivo `.env` (variáveis de ambiente têm prioridade). Caminhos relativos são resolvidos a partir da raiz do projeto.
 
-| Variável                  | Padrão           | Descrição                                       |
-| ------------------------- | ---------------- | ----------------------------------------------- |
-| `JARVIS_APP_NAME`         | `JARVIS`         | Nome exibido nos logs                           |
-| `JARVIS_ENVIRONMENT`      | `dev`            | `dev` ou `prod`                                 |
-| `JARVIS_LOG_LEVEL`        | `INFO`           | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
-| `JARVIS_LOG_DIR`          | `logs`           | Diretório dos logs                              |
-| `JARVIS_LOG_MAX_BYTES`    | `5242880`        | Tamanho máximo do arquivo antes da rotação      |
-| `JARVIS_LOG_BACKUP_COUNT` | `5`              | Quantidade de arquivos rotacionados mantidos    |
-| `JARVIS_DATA_DIR`         | `data`           | Diretório de dados                              |
-| `JARVIS_DATABASE_PATH`    | `data/jarvis.db` | Arquivo SQLite                                  |
-| `JARVIS_STT_MODEL_SIZE`   | `base`           | Tamanho do modelo de fala (Whisper)              |
-| `JARVIS_STT_LANGUAGE`     | `pt`             | Idioma da fala.                                    |
-| `JARVIS_STT_TIMEOUT`      | `30`             | Prazo de uma transcrição, em segundos           |
-| `JARVIS_TTS_MAX_CHARACTERS` | `2000`        | Limite do texto da fala                          |
-| `JARVIS_CAPTURE_ENABLED`  | `true`           | Permite a captura de tela                         |
-| `JARVIS_CHROMA_PATH`      | `data/chroma`    | Diretório do VectorStore (não versionado)         |
-| `JARVIS_MEMORY_DIR`       | `data/memory`    | Perfil de longo prazo                             |
-| `JARVIS_PROVIDER_ORDER`   | `gemini,nvidia,omniroute,ollama` | Ordem de fallback (lista separada por vírgulas) |
-| `JARVIS_REQUEST_TIMEOUT_SECONDS` | `60`      | Prazo de cada requisição a provedor               |
-| `JARVIS_MEMORY_SEARCH_TIMEOUT_SECONDS` | `10` | Prazo de uma busca vetorial                    |
-| `JARVIS_MEMORY_MIN_RELEVANCE` | `1.5`        | Distância máxima aceita na busca semântica        |
-| `JARVIS_MEMORY_MAX_RESULTS` | `5`            | Memórias recuperadas por turno                    |
-| `JARVIS_EMBEDDING_MODEL`  | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (multilíngue) |
-| `JARVIS_WAKE_WORD_ENABLED` | `false`         | Liga a escuta da Wake Word na inicialização       |
-| `JARVIS_WAKE_WORD_PHRASE`  | `jarvis`        | Palavra de ativação                               |
-| `JARVIS_AUTOMATION_ENABLED` | `false`        | Liga as rotas de controle do computador            |
-| `JARVIS_AUTOMATION_INPUT_ENABLED` | `false`  | Liga mouse, teclado e atalhos                      |
-| `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true` | Exige confirmação em ação destrutiva      |
-| `JARVIS_AUTOMATION_ALLOWED_DIRS` | `data/automation` | Pastas permitidas, separadas por vírgula     |
-| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS` | `notepad,calc,mspaint` | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
-| `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES` | `10485760` | Limite de cada download                 |
+| Variável                                 | Padrão                                                        | Descrição                                                           |
+| ---------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `JARVIS_APP_NAME`                        | `JARVIS`                                                      | Nome exibido nos logs                                               |
+| `JARVIS_ENVIRONMENT`                     | `dev`                                                         | `dev` ou `prod`                                                     |
+| `JARVIS_LOG_LEVEL`                       | `INFO`                                                        | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`                     |
+| `JARVIS_LOG_DIR`                         | `logs`                                                        | Diretório dos logs                                                  |
+| `JARVIS_LOG_MAX_BYTES`                   | `5242880`                                                     | Tamanho máximo do arquivo antes da rotação                          |
+| `JARVIS_LOG_BACKUP_COUNT`                | `5`                                                           | Quantidade de arquivos rotacionados mantidos                        |
+| `JARVIS_DATA_DIR`                        | `data`                                                        | Diretório de dados                                                  |
+| `JARVIS_DATABASE_PATH`                   | `data/jarvis.db`                                              | Arquivo SQLite                                                      |
+| `JARVIS_STT_MODEL_SIZE`                  | `base`                                                        | Tamanho do modelo de fala (Whisper)                                 |
+| `JARVIS_STT_LANGUAGE`                    | `pt`                                                          | Idioma da fala.                                                     |
+| `JARVIS_STT_TIMEOUT`                     | `30`                                                          | Prazo de uma transcrição, em segundos                               |
+| `JARVIS_TTS_MAX_CHARACTERS`              | `2000`                                                        | Limite do texto da fala                                             |
+| `JARVIS_CAPTURE_ENABLED`                 | `true`                                                        | Permite a captura de tela                                           |
+| `JARVIS_CHROMA_PATH`                     | `data/chroma`                                                 | Diretório do VectorStore (não versionado)                           |
+| `JARVIS_MEMORY_DIR`                      | `data/memory`                                                 | Perfil de longo prazo                                               |
+| `JARVIS_PROVIDER_ORDER`                  | `gemini,nvidia,omniroute,ollama`                              | Ordem de fallback (lista separada por vírgulas)                     |
+| `JARVIS_REQUEST_TIMEOUT_SECONDS`         | `20`                                                          | Prazo de cada requisição a provedor                                 |
+| `JARVIS_MEMORY_SEARCH_TIMEOUT_SECONDS`   | `10`                                                          | Prazo de uma busca vetorial                                         |
+| `JARVIS_MEMORY_MIN_RELEVANCE`            | `1.5`                                                         | Distância máxima aceita na busca semântica                          |
+| `JARVIS_MEMORY_MAX_RESULTS`              | `5`                                                           | Memórias recuperadas por turno                                      |
+| `JARVIS_EMBEDDING_MODEL`                 | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (multilíngue)                                  |
+| `JARVIS_WAKE_WORD_ENABLED`               | `false`                                                       | Liga a escuta da Wake Word na inicialização                         |
+| `JARVIS_WAKE_WORD_PHRASE`                | `jarvis`                                                      | Palavra de ativação                                                 |
+| `JARVIS_AUTOMATION_ENABLED`              | `false`                                                       | Liga as rotas de controle do computador                             |
+| `JARVIS_AUTOMATION_INPUT_ENABLED`        | `false`                                                       | Liga mouse, teclado e atalhos                                       |
+| `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |
+| `JARVIS_AUTOMATION_ALLOWED_DIRS`         | `data/automation`                                             | Pastas permitidas, separadas por vírgula                            |
+| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint`                                        | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
+| `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES`   | `10485760`                                                    | Limite de cada download                                             |
 
 ## Controle do computador
 
@@ -156,11 +156,18 @@ permite recortar a área, fazer anotações (caneta, seta, retângulo, desfoque 
 texto), copiar, baixar PNG ou concluir; a imagem final fica pendente e é
 enviada no próximo turno de `/api/chat`. A
 **Wake Word** aparece na barra de controles e alterna por
-`POST /api/voice/wake-word`. O detector existe sempre; com a escuta ligada, o
-navegador envia janelas de áudio a `/ws/voice` (só em memória) e o servidor
-detecta a palavra. Ao detectar, a interface responde e abre a captura do
-comando. `JARVIS_WAKE_WORD_ENABLED=true`
-faz a escuta começar ligada na inicialização. Veja
+`POST /api/voice/wake-word`. A palavra "Jarvis" tem dois caminhos de escuta:
+
+1. **Navegador (principal):** o reconhecimento de fala do próprio navegador
+   (`SpeechRecognition`) ouve a palavra, sem enviar áudio ao servidor.
+2. **Servidor (alternativa):** só é usado quando o navegador não tem essa API
+   ou ela falha. O navegador envia janelas de áudio a `/ws/voice` (só em
+   memória) e o detector do projeto aciona.
+
+Ao detectar, a interface responde e abre a captura do comando. Durante a fala
+do JARVIS a escuta pausa, para a própria voz não ativar a Wake Word.
+`JARVIS_WAKE_WORD_ENABLED=true` faz a escuta do servidor começar ligada na
+inicialização. Veja
 [docs/protocolo-ws.md](docs/protocolo-ws.md) e
 [docs/contrato-http.md](docs/contrato-http.md).
 A variável de build `VITE_JARVIS_BROWSER_STT=1` liga a transcrição do

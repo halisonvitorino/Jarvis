@@ -61,6 +61,7 @@ def _settings() -> Any:
         gemini_api_key="test-key",
         nvidia_api_key="test-key",
         omniroute_api_key="test-key",
+        openai_api_key="test-key",
     )
 
 
@@ -85,7 +86,7 @@ def test_provedor_desconhecido_da_erro() -> None:
 def test_registro_padrao_tem_os_quatro_provedores() -> None:
     registry = build_default_registry(_settings())
 
-    assert registry.names() == ["gemini", "nvidia", "omniroute", "ollama"]
+    assert registry.names() == ["gemini", "nvidia", "omniroute", "openai", "ollama"]
     assert registry.spec("ollama").model == "llama3.2"
 
 

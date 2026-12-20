@@ -315,30 +315,33 @@ class ConversationManager:
         prompt: str,
         system_prompt: str,
         start_provider: str | None = None,
-    ) -> tuple[str, str]:
-        """Tenta gerar resposta iterando sobre provedores disponiveis.
+    ) -> tuple[str, str, str]:
+        """Tenta gerar resposta iterando sobre provedores e seus modelos.
 
-        Usa is_available() para pular provedores nao configurados e
-        faz fallback automatico para o proximo na ordem definida.
+        Usa is_available() para pular provedores nao configurados, tenta os
+        modelos de cada provedor na ordem do ``.env`` e faz fallback automatico
+        para o proximo provedor na ordem definida.
 
         Returns:
-            Tupla (resposta, nome_do_provedor_usado).
+            Tupla (resposta, nome_do_provedor_usado, modelo_usado).
 
         Raises:
             RuntimeError: Se todos os provedores falharem.
         """
         last_error: Exception | None = None
         for provider in self._provider_sequence(start_provider):
-            model = self.model_router.resolve_model(provider)
-            try:
-                response = self._generate_with_provider(
-                    provider, model, prompt, system_prompt
-                )
-                return response, provider
-            except Exception as exc:
-                last_error = exc
-                logger.warning("Provedor %s falhou: %s", provider, exc)
-                continue
+            for model in self.model_router.resolve_models(provider):
+                try:
+                    response = self._generate_with_provider(
+                        provider, model, prompt, system_prompt
+                    )
+                    return response, provider, model
+                except Exception as exc:
+                    last_error = exc
+                    logger.warning(
+                        "Provedor %s (modelo %s) falhou: %s", provider, model, exc
+                    )
+                    continue
 
         # Se chegou aqui, todos falharam. B-05: erro de domínio -> HTTP 503.
         logger.error(
@@ -419,6 +422,7 @@ class ConversationManager:
         response: str,
         used_provider: str,
         request_key: tuple[str, str] | None,
+        used_model: str | None = None,
     ) -> dict[str, str]:
         """Persiste o turno concluído e devolve o resultado do chat."""
         session = self.session_manager.get_session(session_key)
@@ -438,11 +442,10 @@ class ConversationManager:
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug("Falha ao extrair perfil da mensagem: %s", exc)
 
-        model = (
-            AUTOMATION_PROVIDER
-            if used_provider == AUTOMATION_PROVIDER
-            else self.model_router.resolve_model(used_provider)
-        )
+        if used_provider == AUTOMATION_PROVIDER:
+            model = AUTOMATION_PROVIDER
+        else:
+            model = used_model or self.model_router.resolve_model(used_provider)
         result = {
             "session_id": session_id,
             "title": session.title,
@@ -522,7 +525,7 @@ class ConversationManager:
             provider = self.settings.default_provider
 
             try:
-                response, used_provider = self._try_all_providers(
+                response, used_provider, used_model = self._try_all_providers(
                     prompt, system_prompt, start_provider=provider
                 )
             except RuntimeError as exc:
@@ -536,6 +539,7 @@ class ConversationManager:
                 response,
                 used_provider,
                 request_key,
+                used_model=used_model,
             )
 
     def chat_with_image(
@@ -583,47 +587,56 @@ class ConversationManager:
             only_unsupported = True
 
             for provider in self._provider_sequence(self.settings.default_provider):
-                model = self.model_router.resolve_model(provider)
                 try:
                     spec = self._provider(provider)
                 except Exception as exc:  # noqa: BLE001 - provedor sem chave
                     last_error = exc
                     continue
 
-                try:
-                    response = spec.client.generate_with_image(
-                        prompt=prompt,
-                        image_bytes=image_bytes,
-                        mime_type=mime_type,
-                        system_prompt=system_prompt,
-                        model=model,
-                        temperature=0.7,
-                        top_p=0.95,
-                        max_tokens=2048,
+                for model in self.model_router.resolve_models(provider):
+                    try:
+                        response = spec.client.generate_with_image(
+                            prompt=prompt,
+                            image_bytes=image_bytes,
+                            mime_type=mime_type,
+                            system_prompt=system_prompt,
+                            model=model,
+                            temperature=0.7,
+                            top_p=0.95,
+                            max_tokens=2048,
+                        )
+                    except UnsupportedModalityError as exc:
+                        last_error = exc
+                        logger.debug("Provedor %s não aceita imagem", provider)
+                        # Modalidade não depende do modelo: tenta o próximo provedor.
+                        break
+                    except Exception as exc:  # noqa: BLE001 - fallback por modelo
+                        only_unsupported = False
+                        last_error = exc
+                        logger.warning(
+                            "Provedor %s (modelo %s) falhou com imagem: %s",
+                            provider,
+                            model,
+                            exc,
+                        )
+                        continue
+
+                    if not response or not response.strip():
+                        only_unsupported = False
+                        last_error = RuntimeError(
+                            f"Provedor {provider} (modelo {model}) não retornou texto"
+                        )
+                        continue
+
+                    return self._finalize_turn(
+                        session_id,
+                        session_key,
+                        f"{message}\n[imagem]",
+                        response,
+                        provider,
+                        request_key,
+                        used_model=model,
                     )
-                except UnsupportedModalityError as exc:
-                    last_error = exc
-                    logger.debug("Provedor %s não aceita imagem", provider)
-                    continue
-                except Exception as exc:  # noqa: BLE001 - fallback por provedor
-                    only_unsupported = False
-                    last_error = exc
-                    logger.warning("Provedor %s falhou com imagem: %s", provider, exc)
-                    continue
-
-                if not response or not response.strip():
-                    only_unsupported = False
-                    last_error = RuntimeError(f"Provedor {provider} não retornou texto")
-                    continue
-
-                return self._finalize_turn(
-                    session_id,
-                    session_key,
-                    f"{message}\n[imagem]",
-                    response,
-                    provider,
-                    request_key,
-                )
 
             if only_unsupported:
                 raise VisionUnsupportedError(
@@ -680,35 +693,43 @@ class ConversationManager:
 
             parts: list[str] = []
             used_provider: str | None = None
+            used_model: str | None = None
             last_error: Exception | None = None
 
             for provider in self._provider_sequence(start_provider):
-                model = self.model_router.resolve_model(provider)
-                try:
-                    for delta in self._generate_stream_with_provider(
-                        provider, model, prompt, system_prompt
-                    ):
-                        if delta:
-                            parts.append(delta)
-                            yield {"type": "delta", "text": delta}
-                except Exception as exc:  # noqa: BLE001 - fallback por provedor
-                    if parts:
-                        # Deltas já entregues ao cliente: repetir duplicaria.
-                        raise RuntimeError(
-                            f"Falha ao transmitir a resposta de {provider}: {exc}"
-                        ) from exc
-                    last_error = exc
-                    logger.warning(
-                        "Provedor %s falhou no streaming: %s", provider, exc
-                    )
-                    continue
+                for model in self.model_router.resolve_models(provider):
+                    try:
+                        for delta in self._generate_stream_with_provider(
+                            provider, model, prompt, system_prompt
+                        ):
+                            if delta:
+                                parts.append(delta)
+                                yield {"type": "delta", "text": delta}
+                    except Exception as exc:  # noqa: BLE001 - fallback por modelo
+                        if parts:
+                            # Deltas já entregues ao cliente: repetir duplicaria.
+                            raise RuntimeError(
+                                f"Falha ao transmitir a resposta de {provider}: {exc}"
+                            ) from exc
+                        last_error = exc
+                        logger.warning(
+                            "Provedor %s (modelo %s) falhou no streaming: %s",
+                            provider,
+                            model,
+                            exc,
+                        )
+                        continue
 
-                if parts:
-                    used_provider = provider
+                    if parts:
+                        used_provider = provider
+                        used_model = model
+                        break
+                    last_error = last_error or RuntimeError(
+                        f"Provedor {provider} (modelo {model}) não retornou texto"
+                    )
+
+                if used_provider is not None:
                     break
-                last_error = last_error or RuntimeError(
-                    f"Provedor {provider} não retornou texto"
-                )
 
             if used_provider is None:
                 logger.error(
@@ -726,6 +747,7 @@ class ConversationManager:
                 "".join(parts),
                 used_provider,
                 request_key,
+                used_model=used_model,
             )
             yield {"type": "done", "result": result}
 

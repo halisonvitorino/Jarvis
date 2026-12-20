@@ -72,8 +72,14 @@ class TranscriptWakeWordProvider:
             return 0.0
         pcm = (np.clip(array, -1.0, 1.0) * 32767).astype("<i2").tobytes()
         wav = pcm16_to_wav(pcm, self.sample_rate)
+        # O Whisper tende a grafar "Jarvis" como palavra parecida do
+        # português ("já vi", "avise"). O prompt com a frase de ativação
+        # orienta o modelo a escrever a palavra quando ela é dita.
+        prompt = ", ".join(word.capitalize() for word in self.wake_words) + "."
         try:
-            text = self.stt.transcribe_from_bytes(wav, self.sample_rate)
+            text = self.stt.transcribe_from_bytes(
+                wav, self.sample_rate, initial_prompt=prompt
+            )
         except STTError as exc:
             logger.debug("Falha STT no provedor de wake word: %s", exc)
             return 0.0

@@ -207,17 +207,17 @@ escopo daquela rodada.
 
 - [x] Screenshot - Implementado em jarvis/vision/screenshot.py
 - [x] Captura de janela específica - Concluído em 17/12/2026 (item 6 das pendências) e simplificado no mesmo dia: a captura usa o seletor nativo do navegador (`getDisplayMedia`), que já permite escolher tela, janela ou aba; os controles 🪟 JANELAS, o seletor de janelas, 📷 CAPTURAR JANELA, `GET /api/vision/windows` e o `window_id` do backend foram removidos; editor de captura com recorte por oito alças, caneta, seta, retângulo, desfoque por pixelização, texto, desfazer/refazer, copiar, baixar PNG e concluir
-- [ ] Captura de múltiplos monitores
+- [x] Captura de múltiplos monitores - Concluído em 18/12/2026 (item 7 das pendências): `ScreenCapture.list_monitors()` lista os monitores, `capture_full()` captura todos combinados, `GET /api/vision/monitors` expõe a lista e `POST /api/vision/capture` aceita `monitor: 0` (todos) ou de 1 a N; índice inválido devolve `400`/`invalid_monitor`; botão 🖥 MONITORES na interface lista e captura pelo servidor; o editor de captura recebe a imagem igual à do navegador
 
 ## OCR
 
 - [x] EasyOCR - Implementado em jarvis/vision/ocr.py
-- [ ] Tesseract
+- [x] Tesseract - Concluído em 20/12/2026 (item 8 das pendências): `TesseractProcessor` em `jarvis/vision/ocr.py` com a mesma interface do EasyOCR (`OCRResult`), `pytesseract` nas dependências, executável localizado no PATH/Windows ou em `JARVIS_TESSERACT_CMD`; erro claro quando o programa falta
 
 ## Visão
 
 - [x] Leitura de imagens - Implementado em jarvis/vision/image_reader.py
-- [ ] Leitura de documentos
+- [x] Leitura de documentos - Concluído em 20/12/2026 (item 9 das pendências): `DocumentReader` em `jarvis/vision/document_reader.py` extrai texto de PDF (`pypdf`), DOCX (`python-docx`) e arquivos de texto (TXT, MD, CSV, JSON, LOG, XML) sem gravar em disco; `POST /api/chat` aceita `document` (base64) e `document_name`, limita a 5 MiB e 10.000 caracteres e envia o texto ao modelo; botão 📄 DOCUMENTO na interface
 - [ ] Identificação de elementos visuais
 - [ ] Interpretação de telas
 

@@ -18,9 +18,10 @@ texto de exceção interna ou corpo de erro de provedor.
 | POST | `/api/sessions` | `{title?}` | `201`? não: `200 {"session_id", "title"}`; `429` no limite de sessões |
 | GET | `/api/sessions/{id}` | — | sessão + `messages[]`; `404` se não existir |
 | DELETE | `/api/sessions/{id}` | — | `{"status": "deleted"}` |
-| POST | `/api/chat` | `{session_id, message, request_id?, speak?, image?, image_mime?}` | `{session_id, title, response, model, spoken}` |
+| POST | `/api/chat` | `{session_id, message, request_id?, speak?, image?, image_mime?, document?, document_name?}` | `{session_id, title, response, model, spoken}` |
 | POST | `/api/voice/speak` | `{text}` (≤ 2000 caracteres) | `audio/wav` (`Cache-Control: no-store`) |
-| POST | `/api/vision/capture` | `{monitor?, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64) |
+| GET | `/api/vision/monitors` | — | `{available, count, monitors: [{index, left, top, width, height, primary}], combined}` |
+| POST | `/api/vision/capture` | `{monitor?, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64); `monitor: 0` = todos os monitores combinados; `400`/`invalid_monitor` para índice inexistente |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503` quando a Wake Word não está configurada |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
@@ -31,10 +32,12 @@ texto de exceção interna ou corpo de erro de provedor.
 | --- | --- |
 | `404` | sessão inexistente |
 | `409` | `request_id` reutilizado com outra mensagem (`IdempotencyConflictError`) |
-| `413` | corpo ou imagem acima do limite (8 MiB corpo, 5 MiB imagem) |
-| `422` | payload inválido (mensagem vazia, imagem fora dos tipos aceitos) |
+| `413` | corpo, imagem ou documento acima do limite (8 MiB corpo, 5 MiB imagem/documento) |
+| `422` | payload inválido (mensagem vazia, imagem fora dos tipos aceitos, documento ausente/inválido/sem texto ou tipo não suportado) |
 | `503` | todos os provedores indisponíveis, TTS indisponível ou nenhum provedor aceita imagem |
 | `500` | erro inesperado, com mensagem genérica |
+
+Documento aceito em `document` (base64) com `document_name` contendo a extensão. Formatos: `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.log` e `.xml`. O servidor extrai até 10.000 caracteres e envia o texto ao modelo com a marca `[Documento: nome]`; o binário não vai para o banco. O texto extraído pode seguir junto com `image`.
 
 `request_id` é a chave de idempotência: repetir a mesma requisição com o mesmo
 identificador e a mesma mensagem devolve o turno já concluído, sem chamar o

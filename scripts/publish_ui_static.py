@@ -106,6 +106,19 @@ def main() -> int:
         shutil.rmtree(assets_dir)
     shutil.copytree(PUBLIC_DIR / "assets", assets_dir)
 
+    # O bundle gerado guarda alguns caminhos fixos ``/assets/...`` (por exemplo,
+    # o CSS do manifest da rota raiz). O painel é servido em ``/static``, então
+    # esses caminhos precisam do prefixo, senão o navegador recebe 404.
+    for js_file in assets_dir.glob("*.js"):
+        text = js_file.read_text(encoding="utf-8")
+        fixed = (
+            text.replace("`/assets/", "`/static/assets/")
+            .replace('\"/assets/', '\"/static/assets/')
+            .replace("'/assets/", "'/static/assets/")
+        )
+        if fixed != text:
+            js_file.write_text(fixed, encoding="utf-8")
+
     headers = PUBLIC_DIR / "_headers"
     if headers.is_file():
         shutil.copy2(headers, STATIC_DIR / "_headers")

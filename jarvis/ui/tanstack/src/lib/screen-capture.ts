@@ -104,6 +104,105 @@ export async function captureScreenFrame(
   }
 }
 
+export type MonitorInfo = {
+  index: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  primary: boolean;
+};
+export type MonitorList = {
+  available: boolean;
+  count: number;
+  monitors: MonitorInfo[];
+  combined: { left: number; top: number; width: number; height: number } | null;
+};
+
+/** Lista os monitores que o servidor consegue capturar. */
+export async function listMonitors(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MonitorList> {
+  const empty: MonitorList = { available: false, count: 0, monitors: [], combined: null };
+  try {
+    const response = await fetchImpl(`${baseUrl}/api/vision/monitors`, {
+      credentials: "omit",
+    });
+    if (!response.ok) return empty;
+    const body = (await response.json()) as Partial<MonitorList>;
+    if (!body.available || !Array.isArray(body.monitors)) return empty;
+    return {
+      available: true,
+      count: body.monitors.length,
+      monitors: body.monitors,
+      combined: body.combined ?? null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+async function responseErrorMessage(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { message?: unknown };
+    if (typeof body.message === "string" && body.message.trim()) return body.message;
+  } catch {
+    // corpo sem JSON: usa a mensagem padrão
+  }
+  return fallback;
+}
+
+/** Captura um monitor do servidor (0 = todos os monitores combinados). */
+export async function captureMonitorFrame(
+  baseUrl: string,
+  monitor: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CaptureFrameResult> {
+  try {
+    const response = await fetchImpl(`${baseUrl}/api/vision/capture`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ monitor, confirm: true }),
+      credentials: "omit",
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        code: "failed",
+        message: await responseErrorMessage(
+          response,
+          "Não foi possível capturar o monitor. Tente de novo.",
+        ),
+      };
+    }
+    const body = (await response.json()) as {
+      image?: unknown;
+      width?: unknown;
+      height?: unknown;
+    };
+    if (
+      typeof body.image !== "string" ||
+      typeof body.width !== "number" ||
+      typeof body.height !== "number"
+    ) {
+      return { ok: false, code: "failed", message: "O servidor devolveu uma captura inválida." };
+    }
+    return {
+      ok: true,
+      image: `data:image/png;base64,${body.image}`,
+      width: body.width,
+      height: body.height,
+    };
+  } catch {
+    return {
+      ok: false,
+      code: "failed",
+      message: "Não foi possível falar com o servidor para capturar a tela.",
+    };
+  }
+}
+
 function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let done = false;

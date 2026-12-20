@@ -118,6 +118,28 @@ def test_fallback_usa_o_proximo_provedor(
     assert "nvidia" in tentativas
 
 
+def test_fallback_entre_modelos_do_mesmo_provedor(
+    manager: ConversationManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tentativas: list[tuple[str, str]] = []
+
+    def _fake(self, provider, model, prompt, system_prompt):  # noqa: ANN001
+        tentativas.append((provider, model))
+        if model == "gemini-1":
+            raise RuntimeError("modelo sem cota")
+        return "resposta do segundo modelo"
+
+    monkeypatch.setattr(ConversationManager, "_generate_with_provider", _fake)
+    manager.model_router.register_model("gemini", "gemini-1,gemini-2")
+    sessao = manager.create_session("Fallback de modelo")
+
+    resultado = manager.chat(sessao.id, "olá")
+
+    assert tentativas[:2] == [("gemini", "gemini-1"), ("gemini", "gemini-2")]
+    assert resultado["response"] == "resposta do segundo modelo"
+    assert resultado["model"] == "gemini-2"
+
+
 def test_titulo_automatico_so_na_primeira_mensagem(
     manager: ConversationManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:

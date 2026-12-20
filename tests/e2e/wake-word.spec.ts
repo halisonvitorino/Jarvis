@@ -10,9 +10,62 @@ const VOICE_WS = "ws://127.0.0.1:8001/ws/voice";
  * O teste controla a permissão do microfone e entrega blocos de áudio pelo
  * objeto `window.__audioContexts`.
  */
-async function installFakes(page: Page, options: { micDenied?: boolean } = {}) {
+async function installFakes(
+  page: Page,
+  options: { micDenied?: boolean; browserWake?: boolean; browserTts?: boolean } = {},
+) {
   await page.addInitScript((opts) => {
     const win = window as unknown as Record<string, unknown>;
+
+    // Sem `browserWake`, o navegador não tem reconhecimento de fala: a Wake
+    // Word precisa usar a escuta do servidor.
+    if (!opts.browserWake) {
+      Object.defineProperty(win, "SpeechRecognition", {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(win, "webkitSpeechRecognition", {
+        configurable: true,
+        value: undefined,
+      });
+    } else {
+      class FakeRecognition {
+        lang = "";
+        continuous = false;
+        interimResults = false;
+        onresult: ((event: unknown) => void) | null = null;
+        onerror: ((event: { error?: string }) => void) | null = null;
+        onend: (() => void) | null = null;
+        start() {
+          const list = (win["__recognitions"] as FakeRecognition[] | undefined) ?? [];
+          list.push(this);
+          win["__recognitions"] = list;
+        }
+        stop() {
+          this.onend?.();
+        }
+        abort() {}
+      }
+      win["SpeechRecognition"] = FakeRecognition;
+      win["webkitSpeechRecognition"] = FakeRecognition;
+    }
+
+    if (opts.browserTts) {
+      class FakeUtterance {
+        lang = "";
+        rate = 1;
+        pitch = 1;
+        constructor(public text: string) {}
+      }
+      Object.defineProperty(win, "SpeechSynthesisUtterance", {
+        configurable: true,
+        value: FakeUtterance,
+      });
+      Object.defineProperty(win, "speechSynthesis", {
+        configurable: true,
+        value: { speak() {}, cancel() {} },
+      });
+    }
 
     if (opts.micDenied) {
       Object.defineProperty(navigator, "mediaDevices", {
@@ -153,6 +206,42 @@ async function mockVoiceSocket(page: Page, wakeOnAudio = true) {
   };
 }
 
+/** Simula o reconhecimento do navegador ouvindo um texto. */
+async function speakToBrowser(page: Page, text: string) {
+  await page.evaluate((said) => {
+    const list = (
+      window as unknown as {
+        __recognitions?: Array<{ onresult?: (event: unknown) => void }>;
+      }
+    ).__recognitions;
+    list?.at(-1)?.onresult?.({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: said } }],
+    });
+  }, text);
+}
+
+/** Quantos reconhecedores do navegador foram iniciados até agora. */
+async function recCount(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __recognitions?: unknown[] }).__recognitions
+        ?.length ?? 0,
+  );
+}
+
+/** Simula uma falha do reconhecimento do navegador. */
+async function failBrowserWake(page: Page, code: string) {
+  await page.evaluate((error) => {
+    const list = (
+      window as unknown as {
+        __recognitions?: Array<{ onerror?: (event: { error?: string }) => void }>;
+      }
+    ).__recognitions;
+    list?.at(-1)?.onerror?.({ error });
+  }, code);
+}
+
 /** Entrega um bloco de 3200 amostras ao microfone falso atual. */
 async function emitAudio(page: Page) {
   await page.evaluate(() => {
@@ -208,6 +297,89 @@ test("WAKE WORD liga a escuta no servidor, ouve Jarvis, captura o comando e rear
   await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /FALAR/ })).toBeVisible();
   expect(chatReceived.some((m) => m["type"] === "audio_end")).toBe(true);
+});
+
+test("WAKE WORD ouve Jarvis no próprio navegador, sem usar o servidor", async ({ page }) => {
+  await installFakes(page, { browserWake: true });
+  await mockApi(page);
+  const chatReceived: Array<Record<string, unknown>> = [];
+  const chat = await mockChatSocket(page, chatReceived);
+  const voice = await mockVoiceSocket(page);
+
+  await openApp(page);
+  await page.getByRole("button", { name: /WAKE WORD: DESLIGADA/ }).click();
+  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
+  await expect.poll(() => recCount(page)).toBeGreaterThanOrEqual(1);
+
+  // O navegador ouve "Jarvis": responde em voz e abre a captura do comando.
+  await speakToBrowser(page, "ei jarvis");
+  await expect(page.getByText("Sim, Halison?").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
+  expect(chatReceived.some((m) => m["type"] === "audio_start")).toBe(true);
+
+  // O caminho do servidor não foi usado.
+  expect(voice.sockets()).toBe(0);
+  expect(voice.audioCount()).toBe(0);
+  await chat.send({ type: "state", value: "idle" });
+});
+
+test("se o reconhecimento do navegador falhar, a Wake Word usa o servidor", async ({
+  page,
+}) => {
+  await installFakes(page, { browserWake: true });
+  await mockApi(page);
+  const chatReceived: Array<Record<string, unknown>> = [];
+  await mockChatSocket(page, chatReceived);
+  const voice = await mockVoiceSocket(page);
+
+  await openApp(page);
+  await page.getByRole("button", { name: /WAKE WORD: DESLIGADA/ }).click();
+  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
+  await expect.poll(() => recCount(page)).toBeGreaterThanOrEqual(1);
+
+  // O navegador não consegue reconhecer: o app passa para a escuta do servidor.
+  await failBrowserWake(page, "network");
+  await expect.poll(() => voice.sockets()).toBeGreaterThanOrEqual(1);
+  await emitAudio(page);
+  await expect.poll(() => voice.audioCount()).toBeGreaterThanOrEqual(1);
+  await expect(page.getByText("Sim, Halison?").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
+});
+
+test("a Wake Word do navegador pausa durante a fala do Jarvis", async ({ page }) => {
+  await installFakes(page, { browserWake: true, browserTts: true });
+  await mockApi(page);
+  const chat = await mockChatSocket(page, []);
+
+  await openApp(page);
+  await page.getByRole("button", { name: /WAKE WORD: DESLIGADA/ }).click();
+  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
+  await expect.poll(() => recCount(page)).toBeGreaterThanOrEqual(1);
+
+  // Ativa a Wake Word e abre a captura do comando.
+  await speakToBrowser(page, "jarvis");
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
+  await page.getByRole("button", { name: /OUVINDO/ }).click();
+
+  // O Jarvis responde com a própria palavra "Jarvis" no texto.
+  await chat.send({ type: "transcript", text: "oi" });
+  await chat.send({ type: "state", value: "thinking" });
+  await chat.send({ type: "caption", text: "Jarvis aqui.", final: true });
+  await chat.send({ type: "state", value: "speaking" });
+  await expect(page.getByText("Jarvis aqui.").first()).toBeVisible();
+
+  // Durante a fala, a escuta fica pausada e não reage à própria resposta.
+  const during = await recCount(page);
+  await speakToBrowser(page, "jarvis");
+  await page.waitForTimeout(150);
+  expect(await recCount(page)).toBe(during);
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toHaveCount(0);
+
+  // Depois da fala, a escuta volta e aceita a palavra de novo.
+  await chat.send({ type: "state", value: "idle" });
+  await expect.poll(() => recCount(page)).toBeGreaterThan(during);
+  await speakToBrowser(page, "jarvis");
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
 });
 
 test("clicar de novo desliga a Wake Word e para o envio de áudio", async ({ page }) => {

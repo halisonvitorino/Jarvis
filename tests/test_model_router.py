@@ -44,6 +44,31 @@ def test_resolve_model_omniroute():
     assert router.resolve_model("omniroute") == "omniroute/default"
 
 
+def test_lista_de_modelos_em_ordem_de_fallback():
+    router = ModelRouter(
+        provider="gemini",
+        primary_model="modelo1, modelo2,modelo1",
+        nvidia_model="nvidia/nemotron",
+        omniroute_model="omniroute/default",
+    )
+
+    assert router.resolve_models("gemini") == ["modelo1", "modelo2"]
+    assert router.resolve_model("gemini") == "modelo1"
+
+
+def test_register_model_aceita_lista_separada_por_virgula():
+    router = ModelRouter(
+        provider="gemini",
+        primary_model="gemini-pro-latest",
+        nvidia_model="nvidia/nemotron",
+        omniroute_model="omniroute/default",
+    )
+    router.register_model("nvidia", "modelo-a,modelo-b")
+
+    assert router.resolve_models("nvidia") == ["modelo-a", "modelo-b"]
+    assert router.resolve_model("nvidia") == "modelo-a"
+
+
 def test_set_providers_and_resolve_fallback():
     router = ModelRouter(
         provider="gemini",

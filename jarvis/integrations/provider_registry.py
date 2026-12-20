@@ -13,6 +13,7 @@ from typing import Any
 from jarvis.integrations.ai_client import AIClient, AIClientError
 from jarvis.integrations.gemini_client import GeminiClient, GeminiError
 from jarvis.integrations.nvidia_client import NvidiaClient, NvidiaError
+from jarvis.integrations.openai_client import OpenAIError, OpenAIClient
 from jarvis.integrations.ollama_client import (
     OllamaClient,
     OllamaError,
@@ -103,6 +104,17 @@ def build_default_registry(settings: Any) -> ProviderRegistry:
         ),
         error_type=OmnirouteError,
         model=settings.omniroute_model,
+    )
+    registry.register(
+        "openai",
+        OpenAIClient(
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_base_url,
+            model=settings.openai_model,
+            timeout=timeout,
+        ),
+        error_type=OpenAIError,
+        model=settings.openai_model,
     )
     registry.register(
         "ollama",

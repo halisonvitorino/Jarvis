@@ -10,7 +10,7 @@ import pytest
 from jarvis.core.config import load_settings
 from jarvis.core.errors import ConfigurationError
 
-PROVIDERS = ["gemini", "nvidia", "omniroute"]
+PROVIDERS = ["gemini", "nvidia", "omniroute", "openai"]
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -59,7 +59,18 @@ def test_provider_order_configuravel_por_env(monkeypatch):
 
     assert settings.provider_order[:2] == ["gemini", "omniroute"]
     # Provedores conhecidos omitidos entram no fim, sem sumir do registro.
-    assert set(settings.provider_order) == {"gemini", "nvidia", "omniroute", "ollama"}
+    assert set(settings.provider_order) == {"gemini", "nvidia", "omniroute", "openai", "ollama"}
+
+
+def test_model_chain_aceita_varios_modelos_por_provedor():
+    settings = load_settings(
+        _env_file=None,
+        gemini_model="gemini-3.5-flash-lite, gemini-3.5-flash,gemini-3.5-flash-lite",
+        nvidia_model="nvidia/a",
+    )
+
+    assert settings.model_chain("gemini") == ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    assert settings.model_chain("nvidia") == ["nvidia/a"]
 
 
 def test_provider_order_rejeita_provedor_desconhecido():
@@ -97,6 +108,9 @@ def test_pyproject_declara_os_extras_de_voz_e_visao():
     assert "sounddevice" in voz
     assert "mss" in visao
     assert "easyocr" in visao
+    assert "pytesseract" in visao
+    assert "pypdf" in visao
+    assert "python-docx" in visao
     assert "Pillow" in visao
 
 

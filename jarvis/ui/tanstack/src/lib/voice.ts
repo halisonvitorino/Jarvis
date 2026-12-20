@@ -163,14 +163,40 @@ export async function ensureMicrophoneAccess(
  */
 export function createRecognition(
   win: VoiceWindowLike | undefined,
+  continuous = false,
 ): RecognitionLike | null {
   const Ctor = recognitionCtor(win);
   if (!Ctor) return null;
   const recognition = new Ctor();
   recognition.lang = VOICE_LANG;
-  recognition.continuous = false;
+  recognition.continuous = continuous;
   recognition.interimResults = true;
   return recognition;
+}
+
+/** Reconhecedor contínuo para a Wake Word no navegador (ou `null` sem API). */
+export function createWakeRecognition(
+  win: VoiceWindowLike | undefined,
+): RecognitionLike | null {
+  return createRecognition(win, true);
+}
+
+/** Texto em minúsculas, sem acentos e sem pontuação, para comparar falas. */
+export function normalizeSpeech(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** O texto reconhecido contém a palavra de ativação como palavra inteira? */
+export function containsWakePhrase(text: string, phrase: string): boolean {
+  const said = normalizeSpeech(text);
+  const target = normalizeSpeech(phrase);
+  if (!said || !target) return false;
+  return ` ${said} `.includes(` ${target} `);
 }
 
 /**

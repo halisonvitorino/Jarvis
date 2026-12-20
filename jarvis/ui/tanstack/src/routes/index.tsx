@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { type ChangeEvent, useEffect, useRef, useState, useCallback } from "react";
 import type { OrbInput } from "@/components/orb";
 import { API_BASE, PROTOCOL_VERSION, WS_URL } from "@/lib/api";
 import {
@@ -9,8 +9,11 @@ import {
   type CaptureMessage,
 } from "@/lib/audio-capture";
 import {
+  containsWakePhrase,
   createRecognition,
+  createWakeRecognition,
   ensureMicrophoneAccess,
+  isRecognitionSupported,
   playSpeech,
   recognitionErrorMessage,
   speakableText,
@@ -22,11 +25,22 @@ import {
   type RecognitionLike,
   type VoiceWindowLike,
 } from "@/lib/voice";
-import { captureScreenFrame } from "@/lib/screen-capture";
+import {
+  captureMonitorFrame,
+  captureScreenFrame,
+  listMonitors,
+  type MonitorList,
+} from "@/lib/screen-capture";
 import {
   ScreenCaptureEditor,
   type NewCaptureResult,
 } from "@/components/screen-capture-editor";
+import {
+  DOCUMENT_ACCEPT,
+  fileToBase64,
+  formatDocumentSize,
+  validateDocument,
+} from "@/lib/document-upload";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -134,11 +148,30 @@ function Index() {
   // Editor de captura: recorte, anotações e envio posterior ao chat.
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [captureNotice, setCaptureNotice] = useState("");
+  // Seletor de monitores do servidor: escolhe um monitor ou todos juntos.
+  const [monitorPicker, setMonitorPicker] = useState<MonitorList | null>(null);
+  // Item 9: documento pendente para o próximo turno (PDF, DOCX ou texto).
+  const [doc, setDoc] = useState<{
+    name: string;
+    data: string;
+    size: number;
+  } | null>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
   // D-02: Wake Word controlada pela interface, não só pela configuração.
   const [wake, setWake] = useState<"off" | "on" | "unavailable">("off");
+  // Caminho da Wake Word: navegador (principal) ou servidor (alternativa).
+  const [wakePath, setWakePath] = useState<"browser" | "server">("browser");
+  const [serverWake, setServerWake] = useState(false);
+  const wakePhraseRef = useRef("jarvis");
   // Em true enquanto a resposta falada da Wake Word toca e a captura abre.
   const [ack, setAck] = useState(false);
   const ackRef = useRef(false);
+  // Em true enquanto o JARVIS fala: a Wake Word fica pausada para o próprio
+  // TTS não ativar o assistente (mesmo comportamento do detector do servidor).
+  const [speaking, setSpeaking] = useState(false);
+  const speakingRef = useRef(false);
+  // Identifica a fala atual: uma fala antiga não limpa o estado de uma nova.
+  const speechSeq = useRef(0);
   const [mic, setMic] = useState<"off" | "on" | "unsupported">("off");
   const simSpeak = useRef(0);
   const recRef = useRef<RecognitionLike | null>(null);
@@ -335,12 +368,23 @@ function Index() {
   // D-02: estado inicial da Wake Word vindo do servidor.
   useEffect(() => {
     let alive = true;
-    apiGet<{ available: boolean; listening: boolean }>(
+    apiGet<{ available: boolean; listening: boolean; phrase?: string }>(
       "/api/voice/wake-word",
     )
       .then((status) => {
         if (!alive) return;
-        setWake(!status.available ? "unavailable" : status.listening ? "on" : "off");
+        if (status.phrase) wakePhraseRef.current = status.phrase;
+        setServerWake(Boolean(status.available));
+        const browser = isRecognitionSupported(window as unknown as VoiceWindowLike);
+        setWake(
+          status.available
+            ? status.listening
+              ? "on"
+              : "off"
+            : browser
+              ? "off"
+              : "unavailable",
+        );
       })
       .catch(() => {
         /* rota ausente: mantém desligada */
@@ -350,20 +394,85 @@ function Index() {
     };
   }, []);
 
-  // D-02: com a Wake Word ligada, o navegador envia janelas de pré-escuta ao
-  // servidor (/ws/voice) e o detector aciona. Ao receber `wake`, responde em
+  // A escuta fica ativa só em espera. Durante a fala do JARVIS ela pausa,
+  // como no detector do servidor, para o próprio TTS não ativar a Wake Word.
+  const wakeListening =
+    wake === "on" &&
+    mic !== "on" &&
+    state === "idle" &&
+    !sim &&
+    !ack &&
+    !speaking;
+
+  // Caminho principal: o próprio navegador reconhece a palavra de ativação.
+  useEffect(() => {
+    if (!wakeListening || wakePath !== "browser") return;
+    const recognition = createWakeRecognition(
+      window as unknown as VoiceWindowLike,
+    );
+    if (!recognition) {
+      // Sem a API de reconhecimento no navegador: usa a escuta do servidor.
+      setWakePath("server");
+      return;
+    }
+    let stopped = false;
+    const stopLocal = () => {
+      if (stopped) return;
+      stopped = true;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.abort();
+      } catch {
+        /* já parado */
+      }
+    };
+    recognition.onresult = (event) => {
+      if (stopped || speakingRef.current || ackRef.current) return;
+      if (!containsWakePhrase(transcriptFrom(event), wakePhraseRef.current)) return;
+      stopLocal();
+      setError("");
+      announceWake();
+    };
+    recognition.onerror = (event) => {
+      if (stopped) return;
+      const code = event?.error;
+      if (code === "aborted" || code === "no-speech") return;
+      // O navegador não conseguiu ouvir: passa para a escuta do servidor.
+      stopLocal();
+      setWakePath("server");
+    };
+    recognition.onend = () => {
+      if (stopped) return;
+      try {
+        recognition.start();
+      } catch {
+        stopLocal();
+        setWakePath("server");
+      }
+    };
+    try {
+      recognition.start();
+    } catch {
+      stopLocal();
+      setWakePath("server");
+      return;
+    }
+    return stopLocal;
+  }, [wakeListening, wakePath]);
+
+  // Caminho alternativo: o navegador envia janelas de pré-escuta ao servidor
+  // (/ws/voice) e o detector do projeto aciona. Ao receber `wake`, responde em
   // voz e abre a captura do comando (o mesmo fluxo de FALAR).
   useEffect(() => {
-    // A escuta fica ativa em espera e durante a fala do JARVIS: dizer
-    // "Jarvis" enquanto ele fala interrompe a resposta (interrupção por voz).
-    if (
-      wake !== "on" ||
-      mic === "on" ||
-      (state !== "idle" && state !== "speaking") ||
-      sim ||
-      ack
-    )
+    if (!wakeListening || wakePath !== "server") return;
+    if (!serverWake) {
+      setWake("off");
+      setWakePath("browser");
+      setError("A Wake Word não está disponível neste servidor.");
       return;
+    }
     const media = (navigator as unknown as { mediaDevices?: MediaDevicesLike })
       .mediaDevices;
     if (!media) {
@@ -374,76 +483,86 @@ function Index() {
     const voiceUrl = url.replace(/\/ws\/chat\/?$/, "/ws/voice");
     let stopped = false;
     let capture: Capture | null = null;
-    let socket: WebSocket;
-    try {
-      socket = new WebSocket(voiceUrl);
-    } catch {
-      return;
-    }
-    wakeWsRef.current = socket;
+    let socket: WebSocket | null = null;
+    wakeWsRef.current = null;
     const stopLocal = () => {
       stopped = true;
       const active = capture;
       capture = null;
       wakeCapRef.current = null;
       active?.abort();
-    };
-    socket.onmessage = (event) => {
-      try {
-        const m = JSON.parse(String(event.data));
-        if (m?.v !== PROTOCOL_VERSION || m.type !== "wake") return;
-      } catch {
-        return;
-      }
-      stopLocal();
-      socket.close();
-      wakeWsRef.current = null;
-      setError("");
-      announceWake();
-    };
-    socket.onerror = () => {
-      if (stopped) return;
-      setError("Não foi possível conectar à escuta da Wake Word no servidor.");
-      setWake("off");
-    };
-    socket.onclose = () => {
-      if (stopped) return;
-      setError("A escuta da Wake Word no servidor caiu. Ligue de novo.");
-      setWake("off");
-    };
-    socket.onopen = () => {
-      if (stopped) return;
-      void startWakeCapture({
-        media,
-        sink: (message) => {
-          if (socket.readyState !== WebSocket.OPEN) return;
-          try {
-            socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
-          } catch {
-            /* o socket fechou no meio do envio */
-          }
-        },
-      }).then((result) => {
-        if (stopped) {
-          if (result.ok) result.capture.abort();
-          return;
-        }
-        if (!result.ok) {
-          setError(result.message);
-          setWake("off");
-          socket.close();
-          return;
-        }
-        capture = result.capture;
-        wakeCapRef.current = result.capture;
-      });
-    };
-    return () => {
-      stopLocal();
-      socket.close();
       if (wakeWsRef.current === socket) wakeWsRef.current = null;
+      socket?.close();
     };
-  }, [wake, mic, state, sim, url, ack]);
+    void apiPost("/api/voice/wake-word", { enabled: true })
+      .then(() => {
+        if (stopped) return;
+        try {
+          socket = new WebSocket(voiceUrl);
+        } catch {
+          stopLocal();
+          setWake("off");
+          return;
+        }
+        wakeWsRef.current = socket;
+        socket.onmessage = (event) => {
+          try {
+            const m = JSON.parse(String(event.data));
+            if (m?.v !== PROTOCOL_VERSION || m.type !== "wake") return;
+          } catch {
+            return;
+          }
+          stopLocal();
+          setError("");
+          announceWake();
+        };
+        socket.onerror = () => {
+          if (stopped) return;
+          setError("Não foi possível conectar à escuta da Wake Word no servidor.");
+          stopLocal();
+          setWake("off");
+        };
+        socket.onclose = () => {
+          if (stopped) return;
+          setError("A escuta da Wake Word no servidor caiu. Ligue de novo.");
+          stopLocal();
+          setWake("off");
+        };
+        socket.onopen = () => {
+          if (stopped) return;
+          void startWakeCapture({
+            media,
+            sink: (message) => {
+              if (socket?.readyState !== WebSocket.OPEN) return;
+              try {
+                socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+              } catch {
+                /* o socket fechou no meio do envio */
+              }
+            },
+          }).then((result) => {
+            if (stopped) {
+              if (result.ok) result.capture.abort();
+              return;
+            }
+            if (!result.ok) {
+              setError(result.message);
+              stopLocal();
+              setWake("off");
+              return;
+            }
+            capture = result.capture;
+            wakeCapRef.current = result.capture;
+          });
+        };
+      })
+      .catch(() => {
+        if (stopped) return;
+        setError("A Wake Word não está disponível neste servidor.");
+        setWake("off");
+      });
+    return stopLocal;
+  }, [wakeListening, wakePath, serverWake, url]);
 
   /**
    * Resposta à Wake Word: fala "Sim, Halison?" e, no fim da fala, abre a
@@ -452,7 +571,7 @@ function Index() {
   function announceWake() {
     if (ackRef.current) return;
     // Interrompe a fala em andamento antes de responder e abrir a captura.
-    stopSpeaking(window as unknown as VoiceWindowLike);
+    stopSpeech();
     ackRef.current = true;
     setAck(true);
     setCaption(WAKE_REPLY);
@@ -508,16 +627,29 @@ function Index() {
       onDone?.();
       return;
     }
+    // Pausa a Wake Word enquanto o JARVIS fala (WAV ou voz do navegador).
+    const seq = ++speechSeq.current;
+    speakingRef.current = true;
+    setSpeaking(true);
     let finished = false;
     const finish = () => {
       if (finished) return;
       finished = true;
+      if (speechSeq.current === seq) {
+        speakingRef.current = false;
+        setSpeaking(false);
+      }
       onDone?.();
     };
     const fallback = () => {
-      const spoke = speakText(window as unknown as VoiceWindowLike, t, {
-        pitch: TTS_PITCH[voiceRef.current] ?? 1,
-      });
+      let spoke = false;
+      try {
+        spoke = speakText(window as unknown as VoiceWindowLike, t, {
+          pitch: TTS_PITCH[voiceRef.current] ?? 1,
+        });
+      } catch {
+        spoke = false;
+      }
       if (!spoke) {
         finish();
         return;
@@ -546,6 +678,14 @@ function Index() {
         if (!tocando) throw new Error("sem Audio");
       })
       .catch(() => fallback());
+  }
+
+  /** Interrompe a fala, libera a Wake Word e invalida o fim de falas antigas. */
+  function stopSpeech() {
+    stopSpeaking(window as unknown as VoiceWindowLike);
+    speechSeq.current += 1;
+    speakingRef.current = false;
+    setSpeaking(false);
   }
 
   const speak = (p = PHRASES[Math.floor(Math.random() * PHRASES.length)] ?? "") => {
@@ -583,6 +723,49 @@ function Index() {
     }
   }
 
+  /** Abre o seletor de monitores do servidor (captura por monitor ou todos). */
+  async function openMonitors() {
+    if (shotBusy) return;
+    setShotBusy(true);
+    setError("");
+    setCaptureNotice("");
+    try {
+      const list = await listMonitors(API_BASE);
+      if (!list.available || list.count === 0) {
+        setError(
+          "Não foi possível listar os monitores do servidor. Use CAPTURAR TELA pelo navegador.",
+        );
+        return;
+      }
+      setMonitorPicker(list);
+    } finally {
+      setShotBusy(false);
+    }
+  }
+
+  /** Captura no servidor o monitor escolhido (0 = todos combinados). */
+  async function captureFromServer(monitor: number) {
+    if (shotBusy) return;
+    setShotBusy(true);
+    setError("");
+    try {
+      const result = await captureMonitorFrame(API_BASE, monitor);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      setMonitorPicker(null);
+      setEditor({
+        id: Date.now(),
+        image: result.image,
+        width: result.width,
+        height: result.height,
+      });
+    } finally {
+      setShotBusy(false);
+    }
+  }
+
   /** Nova captura pedida no editor: troca a imagem atual só quando der certo. */
   async function newCaptureFromEditor(): Promise<NewCaptureResult> {
     const result = await captureScreenFrame();
@@ -596,6 +779,26 @@ function Index() {
     return { ok: true };
   }
 
+  /** Lê o documento escolhido e o deixa pendente para o próximo turno. */
+  async function pickDocument(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const check = validateDocument(file.name, file.size);
+    if (!check.ok) {
+      setError(check.message);
+      return;
+    }
+    try {
+      const data = await fileToBase64(file);
+      setDoc({ name: file.name, data, size: file.size });
+      setError("");
+      setCaptureNotice(`Documento pronto · ${file.name}`);
+    } catch {
+      setError("Não foi possível ler o documento.");
+    }
+  }
+
   /** Conclui o editor: a imagem final fica pendente para o próximo turno do chat. */
   function finishEditor(result: { image: string; width: number; height: number }) {
     const base64 = result.image.includes(",")
@@ -607,7 +810,7 @@ function Index() {
     setCaptureNotice("Captura concluída. A imagem final está pronta para análise.");
   }
 
-  /** Liga/desliga a escuta da Wake Word no servidor (D-02). */
+  /** Liga/desliga a Wake Word. O navegador é o caminho principal. */
   async function toggleWake() {
     const next = wake !== "on";
     if (next) {
@@ -618,14 +821,25 @@ function Index() {
         setError(access.message);
         return;
       }
-    }
-    try {
-      await apiPost("/api/voice/wake-word", { enabled: next });
-      setWake(next ? "on" : "off");
+      if (
+        !serverWake &&
+        !isRecognitionSupported(window as unknown as VoiceWindowLike)
+      ) {
+        setWake("unavailable");
+        setError("A Wake Word não está disponível neste servidor.");
+        return;
+      }
+      // Tenta de novo pelo navegador; o servidor fica só como alternativa.
+      setWakePath("browser");
+      setWake("on");
       setError("");
+      return;
+    }
+    setWake("off");
+    try {
+      await apiPost("/api/voice/wake-word", { enabled: false });
     } catch {
-      setWake("unavailable");
-      setError("A Wake Word não está disponível neste servidor.");
+      /* servidor ausente: a escuta local já parou */
     }
   }
 
@@ -635,30 +849,52 @@ function Index() {
     if (!activeId) return;
     const clientId = crypto.randomUUID();
     // Um comando novo interrompe a fala em andamento.
-    stopSpeaking(window as unknown as VoiceWindowLike);
+    stopSpeech();
     addMsg("user", t, clientId);
     setText("");
     setError("");
     if (sim) {
       setSt("thinking");
       setTimeout(() => speak(), 900);
-    } else if (shot) {
-      // Com imagem pendente, o turno vai por HTTP: o WebSocket é só texto.
+    } else if (shot || doc) {
+      // Com imagem ou documento pendente, o turno vai por HTTP: o WebSocket é só texto.
       setSt("thinking");
       try {
-        const res = await apiPost<{ response: string }>("/api/chat", {
+        const body: {
+          session_id: string;
+          message: string;
+          request_id: string;
+          image?: string;
+          image_mime?: string;
+          document?: string;
+          document_name?: string;
+        } = {
           session_id: activeId,
           message: t,
           request_id: clientId,
-          image: shot.image,
-          image_mime: "image/png",
-        });
+        };
+        if (shot) {
+          body.image = shot.image;
+          body.image_mime = "image/png";
+        }
+        if (doc) {
+          body.document = doc.data;
+          body.document_name = doc.name;
+        }
+        const res = await apiPost<{ response: string }>("/api/chat", body);
         setShot(null);
+        setDoc(null);
         addMsg("jarvis", res.response);
         setCaption(res.response);
         say(res.response);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Falha ao analisar a imagem.");
+        setError(
+          e instanceof Error
+            ? e.message
+            : doc
+              ? "Falha ao ler o documento."
+              : "Falha ao analisar a imagem.",
+        );
         setText(t);
       } finally {
         setSt("idle");
@@ -713,7 +949,7 @@ function Index() {
     }
     // Interrupção por voz: falar durante a resposta cala o JARVIS na hora.
     // O ``audio_start`` enviado pela captura cancela a fala no servidor.
-    stopSpeaking(window as unknown as VoiceWindowLike);
+    stopSpeech();
     // O destino dos blocos é o WebSocket do chat. Sem socket, a captura não
     // abre: o texto fica no campo até a conexão voltar.
     const sink = (message: CaptureMessage) => {
@@ -948,8 +1184,22 @@ function Index() {
         </div>
 
         <div className="z-10 space-y-2 border-t border-border bg-card/40 p-4 backdrop-blur-md">
-          {(shot || captureNotice) && (
+          {(shot || doc || captureNotice) && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {doc && (
+                <>
+                  <span className="text-primary">
+                    📄 {doc.name} · {formatDocumentSize(doc.size)}
+                  </span>
+                  <button
+                    onClick={() => setDoc(null)}
+                    aria-label="Descartar documento"
+                    className="rounded border border-border px-2 py-0.5 hover:bg-secondary"
+                  >
+                    ×
+                  </button>
+                </>
+              )}
               {shot && (
                 <>
                   <img
@@ -979,7 +1229,13 @@ function Index() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void send()}
-              placeholder={shot ? "O que devo analisar nesta captura?" : "Fale com o JARVIS…"}
+              placeholder={
+                doc
+                  ? "Pergunte algo sobre o documento…"
+                  : shot
+                    ? "O que devo analisar nesta captura?"
+                    : "Fale com o JARVIS…"
+              }
               className="flex-1 rounded-md border border-input bg-background/60 px-4 py-3 text-sm outline-none focus:border-primary"
             />
             <button
@@ -1051,6 +1307,27 @@ function Index() {
                   {shotBusy ? "CAPTURANDO…" : "📷 CAPTURAR TELA"}
                 </button>
                 <button
+                  onClick={() => void openMonitors()}
+                  disabled={shotBusy}
+                  className="rounded-md border border-border px-3 py-1.5 hover:bg-secondary disabled:opacity-50"
+                >
+                  🖥 MONITORES
+                </button>
+                <button
+                  onClick={() => docInputRef.current?.click()}
+                  className="rounded-md border border-border px-3 py-1.5 hover:bg-secondary"
+                >
+                  📄 DOCUMENTO
+                </button>
+                <input
+                  ref={docInputRef}
+                  type="file"
+                  accept={DOCUMENT_ACCEPT}
+                  onChange={(e) => void pickDocument(e)}
+                  className="hidden"
+                  aria-label="Escolher documento"
+                />
+                <button
                   onClick={() => void toggleWake()}
                   aria-pressed={wake === "on"}
                   className={`rounded-md border px-3 py-1.5 ${wake === "on" ? "border-primary bg-primary/20 text-primary" : "border-border hover:bg-secondary"}`}
@@ -1061,7 +1338,7 @@ function Index() {
                   onClick={() => {
                     const next = !sound;
                     setSound(next);
-                    if (!next) stopSpeaking(window as unknown as VoiceWindowLike);
+                    if (!next) stopSpeech();
                   }}
                   aria-pressed={sound}
                   className={`rounded-md border px-3 py-1.5 ${sound ? "border-primary/50 text-primary hover:bg-primary/10" : "border-border hover:bg-secondary"}`}
@@ -1116,6 +1393,58 @@ function Index() {
           <div ref={endRef} />
         </div>
       </aside>
+
+      {monitorPicker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="monitor-picker-title"
+        >
+          <div className="w-full max-w-sm rounded-lg border border-primary/40 bg-card p-4 shadow-xl">
+            <h2
+              id="monitor-picker-title"
+              className="text-xs uppercase tracking-[0.3em] text-primary"
+            >
+              Escolher monitor
+            </h2>
+            <p className="mt-2 text-xs text-muted-foreground">
+              A captura usa as telas do computador que roda o servidor.
+            </p>
+            <div className="mt-3 flex flex-col gap-2">
+              <button
+                onClick={() => void captureFromServer(0)}
+                disabled={shotBusy}
+                className="rounded-md border border-primary/60 bg-primary/10 px-3 py-2 text-left text-sm text-primary hover:bg-primary/20 disabled:opacity-50"
+              >
+                Todas as telas
+                {monitorPicker.combined
+                  ? ` · ${monitorPicker.combined.width}×${monitorPicker.combined.height}`
+                  : ""}
+              </button>
+              {monitorPicker.monitors.map((monitor) => (
+                <button
+                  key={monitor.index}
+                  onClick={() => void captureFromServer(monitor.index)}
+                  disabled={shotBusy}
+                  className="rounded-md border border-border px-3 py-2 text-left text-sm hover:bg-secondary disabled:opacity-50"
+                >
+                  Monitor {monitor.index}
+                  {monitor.primary ? " (principal)" : ""} · {monitor.width}×{monitor.height}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 flex justify-end">
+              <button
+                onClick={() => setMonitorPicker(null)}
+                className="rounded border border-border px-3 py-1 text-xs hover:bg-secondary"
+              >
+                CANCELAR
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {editor && (
         <ScreenCaptureEditor

@@ -56,7 +56,7 @@ class GeminiClient(AIClient):
         Args:
             prompt: Mensagem do usuário.
             system_prompt: Prompt do sistema (personalidade do assistente).
-            model: Nome do modelo (ignorado pelo Gemini, usa self.model).
+            model: Nome do modelo (vazio usa ``self.model``).
             temperature: Criatividade da resposta (0.0 a 2.0).
             top_p: Amostragem de núcleo (0.0 a 1.0).
             max_tokens: Número máximo de tokens gerados.
@@ -80,7 +80,8 @@ class GeminiClient(AIClient):
         }
 
         # Construir a URL da API
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        model_name = model or self.model
+        url = f"{self.base_url}/models/{model_name}:generateContent?key={self.api_key}"
 
         headers = {"Content-Type": "application/json"}
 
@@ -165,11 +166,12 @@ class GeminiClient(AIClient):
                 }
             }
         )
-        return self._request_text({"contents": contents})
+        return self._request_text({"contents": contents}, model=model)
 
-    def _request_text(self, payload: dict[str, Any]) -> str:
+    def _request_text(self, payload: dict[str, Any], model: str | None = None) -> str:
         """Envia um payload para ``generateContent`` e devolve o texto."""
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        model_name = model or self.model
+        url = f"{self.base_url}/models/{model_name}:generateContent?key={self.api_key}"
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -255,8 +257,9 @@ class GeminiClient(AIClient):
             )
 
         payload = {"contents": self._build_contents(prompt, system_prompt)}
+        model_name = model or self.model
         url = (
-            f"{self.base_url}/models/{self.model}:streamGenerateContent"
+            f"{self.base_url}/models/{model_name}:streamGenerateContent"
             f"?alt=sse&key={self.api_key}"
         )
         req = urllib.request.Request(

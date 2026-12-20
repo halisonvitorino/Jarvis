@@ -86,7 +86,7 @@ class NvidiaClient(AIClient):
 
         # Construir o payload
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": messages,
             "temperature": temperature,
             "top_p": top_p,

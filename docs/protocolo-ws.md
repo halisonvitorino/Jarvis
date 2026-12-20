@@ -152,8 +152,9 @@ socket.
 | Rota                     | Corpo                                          | Resposta                                  |
 | ------------------------ | ---------------------------------------------- | ----------------------------------------- |
 | `POST /api/voice/speak`  | `{"text": "..."}` (até 2.000 caracteres)        | `audio/wav` com `Cache-Control: no-store`  |
+| `GET /api/vision/monitors` | — | `{"available", "count", "monitors", "combined"}` |
 | `POST /api/vision/capture` | `{"monitor": 1, "confirm": true}` | `{"image", "width", "height", "format"}` |
-| `POST /api/chat`          | `session_id`, `message`, `image` (base64), `image_mime` | resposta do turno                   |
+| `POST /api/chat`          | `session_id`, `message`, `image` (base64), `image_mime`, `document` (base64), `document_name` | resposta do turno |
 
 - `/api/voice/speak` devolve `503`/`tts_unavailable` sem o Piper.
 - `/api/vision/capture` exige `confirm: true`. Sem confirmação, `400`.
@@ -164,6 +165,7 @@ socket.
 - Tipo de imagem inválido devolve `422`. Imagem acima de 5 MiB devolve `413`.
 - Sem provedor com visão, `/api/chat` devolve `503`/`vision_unsupported`.
 - O histórico guarda a mensagem com a marca `[imagem]`. O binário não fica.
+- `/api/chat` com `document` e `document_name` lê PDF, DOCX, TXT, MD, CSV, JSON, LOG ou XML (até 5 MiB; até 10.000 caracteres no prompt). O texto entra com a marca `[Documento: nome]`. Extensão inválida ou documento sem texto devolve `422`; acima de 5 MiB devolve `413`.
 
 ## 6. Exemplo mínimo
 
@@ -218,14 +220,21 @@ terceiros ficam no log do servidor, nunca no envelope (N4/D-04).
 
 - A interface captura a tela pelo seletor nativo do navegador
   (`getDisplayMedia`), abre o editor e envia a imagem final no turno seguinte
-  de `/api/chat` (D-03). Nada é gravado em disco. `POST /api/vision/capture`
-  continua disponível para captura por monitor.
+  de `/api/chat` (D-03). Nada é gravado em disco. O botão 🖥 MONITORES usa
+  `GET /api/vision/monitors` e `POST /api/vision/capture` para escolher um
+  monitor do servidor ou todos combinados (`monitor: 0`). Índice inexistente
+  devolve `400`/`invalid_monitor`.
 - `GET /api/voice/wake-word` informa `available`/`listening`; o `POST`
   correspondente liga e desliga a escuta (D-02). O detector é criado sempre na
   inicialização; `JARVIS_WAKE_WORD_ENABLED=true` só faz a escuta começar
   ligada. Durante o TTS o detector é pausado (`set_assistant_speaking`) para o
   próprio áudio não disparar a palavra.
-- Com a escuta ligada, o cliente envia blocos `audio` a `/ws/voice`. O
+- A Wake Word tem dois caminhos no cliente. O principal é o navegador:
+  `SpeechRecognition` contínuo compara o texto reconhecido com a palavra de
+  ativação, sem enviar áudio ao servidor. O caminho do servidor só é usado
+  quando o navegador não tem essa API ou ela falha (por exemplo, erro
+  `network` ou `service-not-allowed`).
+- No caminho do servidor, o cliente envia blocos `audio` a `/ws/voice`. O
   servidor junta as amostras em memória (janela de 1,5 s, avanço de 0,75 s),
   transcreve cada janela e compara com a palavra de ativação. Duas janelas
   seguidas acionam o detector (cooldown de 3 s). Ao acionar, o servidor envia

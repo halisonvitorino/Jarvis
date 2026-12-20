@@ -31,7 +31,16 @@ from jarvis.ui.schemas import (
     WakeWordRequest,
 )
 from jarvis.ui.serializers import serialize_message, serialize_session
-from jarvis.vision.screenshot import ScreenCapture, ScreenshotError
+from jarvis.vision.document_reader import (
+    DocumentError,
+    DocumentReader,
+    MAX_DOCUMENT_BYTES,
+)
+from jarvis.vision.screenshot import (
+    InvalidMonitorError,
+    ScreenCapture,
+    ScreenshotError,
+)
 from jarvis.voice.tts import TextToSpeech, TTSError
 
 STATIC_DIR = Path(__file__).with_name("static")
@@ -60,6 +69,7 @@ def build_http_router(
         or get_settings()
     )
     screen_capture = capture or ScreenCapture()
+    document_reader = DocumentReader()
     last_capture: dict[str, float] = {}
     wake_word_provider = get_wake_word or (lambda: None)
 
@@ -100,12 +110,31 @@ def build_http_router(
         image_bytes: bytes | None = None
         if payload.image:
             image_bytes = _decode_image(payload.image, payload.image_mime)
+        message = payload.message
+        if payload.document:
+            document_bytes = _decode_document(payload.document)
+            if not (payload.document_name or "").strip():
+                raise HTTPException(
+                    status_code=422, detail="Informe o nome do documento."
+                )
+            try:
+                document = document_reader.read_bytes(
+                    document_bytes, payload.document_name or ""
+                )
+            except DocumentError as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"documento_invalido: {exc}"
+                ) from exc
+            block = f"[Documento: {document.filename}]\n{document.text}"
+            if document.truncated:
+                block += "\n[documento truncado]"
+            message = f"{payload.message}\n\n{block}"
 
         try:
             if image_bytes is not None:
                 result = conversation_manager.chat_with_image(
                     payload.session_id,
-                    payload.message,
+                    message,
                     image_bytes,
                     payload.image_mime or "image/png",
                     request_id=payload.request_id,
@@ -113,7 +142,7 @@ def build_http_router(
             else:
                 result = conversation_manager.chat(
                     payload.session_id,
-                    payload.message,
+                    message,
                     request_id=payload.request_id,
                 )
         except IdempotencyConflictError as exc:
@@ -186,6 +215,42 @@ def build_http_router(
             headers={"Cache-Control": "no-store"},
         )
 
+    @router.get("/api/vision/monitors")
+    def list_monitors() -> dict[str, Any]:
+        """Lista os monitores que a captura do servidor consegue ver."""
+        try:
+            monitors = screen_capture.list_monitors()
+        except ScreenshotError as exc:
+            logger.warning("Falha ao listar monitores (%s).", type(exc).__name__)
+            return {
+                "available": False,
+                "count": 0,
+                "monitors": [],
+                "combined": None,
+            }
+        if not monitors:
+            return {
+                "available": False,
+                "count": 0,
+                "monitors": [],
+                "combined": None,
+            }
+        left = min(item["left"] for item in monitors)
+        top = min(item["top"] for item in monitors)
+        right = max(item["left"] + item["width"] for item in monitors)
+        bottom = max(item["top"] + item["height"] for item in monitors)
+        return {
+            "available": True,
+            "count": len(monitors),
+            "monitors": monitors,
+            "combined": {
+                "left": left,
+                "top": top,
+                "width": right - left,
+                "height": bottom - top,
+            },
+        }
+
     @router.post("/api/vision/capture")
     def capture_screen(payload: CaptureRequest, request: Request) -> Response:
         """Captura a tela depois da confirmação do usuário (D-006)."""
@@ -221,6 +286,11 @@ def build_http_router(
 
         try:
             image = screen_capture.capture_monitor(payload.monitor)
+        except InvalidMonitorError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_monitor", "message": str(exc)},
+            )
         except ScreenshotError as exc:
             return JSONResponse(
                 status_code=503,
@@ -296,6 +366,22 @@ def build_http_router(
         return {"status": "deleted"}
 
     return router
+
+
+def _decode_document(encoded: str) -> bytes:
+    """Decodifica o documento em base64 e aplica o limite de tamanho."""
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(
+            status_code=422, detail="O documento não é base64 válido."
+        ) from exc
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="O documento passa do limite de 5 MiB.",
+        )
+    return data
 
 
 def _decode_image(encoded: str, mime_type: str | None) -> bytes:

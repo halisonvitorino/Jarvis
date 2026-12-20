@@ -27,12 +27,22 @@ class LogLevel(StrEnum):
 
 
 #: Provedores que a aplicação sabe registrar.
-KNOWN_PROVIDERS: tuple[str, ...] = ("gemini", "nvidia", "omniroute", "ollama")
+KNOWN_PROVIDERS: tuple[str, ...] = ("gemini", "nvidia", "omniroute", "openai", "ollama")
 
 #: Ordem de fallback aplicada quando ``JARVIS_PROVIDER_ORDER`` não é definida.
 #: A posição da NVIDIA continua aqui até uma decisão explícita do usuário
 #: (pendência registrada no relatório da auditoria corretiva).
-DEFAULT_PROVIDER_ORDER: list[str] = ["gemini", "nvidia", "omniroute", "ollama"]
+DEFAULT_PROVIDER_ORDER: list[str] = ["gemini", "nvidia", "omniroute", "openai", "ollama"]
+
+def parse_model_chain(value: object) -> list[str]:
+    """Converte ``"modelo1, modelo2"`` em lista ordenada, sem vazios nem repetidos."""
+    if isinstance(value, (list, tuple)):
+        items = [str(item).strip() for item in value]
+    else:
+        items = str(value or "").split(",")
+        items = [item.strip() for item in items]
+    return list(dict.fromkeys(item for item in items if item))
+
 
 # Provedores que exigem chave de API e o campo que guarda essa chave.
 # ``ollama`` é local e não exige chave.
@@ -40,6 +50,7 @@ _PROVIDER_API_KEY_FIELDS = {
     "gemini": "gemini_api_key",
     "nvidia": "nvidia_api_key",
     "omniroute": "omniroute_api_key",
+    "openai": "openai_api_key",
 }
 
 
@@ -95,6 +106,11 @@ class Settings(BaseSettings):
 
     # Omniroute model (alternativo)
     omniroute_model: str = Field(default="omniroute/default")
+
+    # OpenAI Configuration
+    openai_base_url: str = Field(default="https://api.openai.com/v1")
+    openai_api_key: str = Field(default="")
+    openai_model: str = Field(default="gpt-4o-mini")
 
     # Ollama Configuration (modelo local)
     ollama_base_url: str = Field(default="http://127.0.0.1:11434")
@@ -212,6 +228,14 @@ class Settings(BaseSettings):
             order.remove(provider)
             order.insert(0, provider)
         return order
+
+    def model_chain(self, provider: str) -> list[str]:
+        """Modelos do provedor na ordem configurada em ``JARVIS_<PROVEDOR>_MODEL``.
+
+        Aceita um modelo só (``modelo1``) ou uma lista separada por vírgulas
+        (``modelo1,modelo2``). Lista vazia significa "use o padrão do cliente".
+        """
+        return parse_model_chain(getattr(self, f"{provider}_model", ""))
 
     def ensure_directories(self) -> None:
         """Cria os diretórios necessários para o funcionamento do JARVIS."""

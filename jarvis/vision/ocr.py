@@ -15,9 +15,49 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import os
 from typing import List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+#: Converte códigos de idioma do EasyOCR ("en", "pt") para os do Tesseract.
+_TESSERACT_LANG_CODES = {
+    "en": "eng",
+    "pt": "por",
+    "es": "spa",
+    "fr": "fra",
+    "de": "deu",
+    "it": "ita",
+    "ja": "jpn",
+    "ko": "kor",
+    "zh": "chi_sim",
+    "ru": "rus",
+}
+
+
+def _find_tesseract() -> Optional[str]:
+    """Procura o executável do Tesseract no PATH, no JARVIS_TESSERACT_CMD e no Windows."""
+    import shutil
+
+    configured = os.environ.get("JARVIS_TESSERACT_CMD", "").strip()
+    if configured:
+        return configured if os.path.isfile(configured) else None
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    candidates = [
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    ]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(
+            os.path.join(local, "Programs", "Tesseract-OCR", "tesseract.exe")
+        )
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 class OCRProcessingError(Exception):
@@ -231,6 +271,207 @@ class EasyOCRProcessor:
                 self.path = p
 
         return self.extract_text(_ImagePathSource(image_path))
+
+
+class TesseractProcessor:
+    """Processador de OCR com Tesseract, alternativa ao EasyOCR.
+
+    Usa a mesma interface do ``EasyOCRProcessor`` e devolve ``OCRResult``.
+    Exige o pacote Python ``pytesseract`` e o programa Tesseract instalado.
+    O caminho do executável pode ser definido em ``JARVIS_TESSERACT_CMD``.
+    """
+
+    def __init__(
+        self,
+        languages: List[str] = None,
+        tesseract_cmd: Optional[str] = None,
+    ) -> None:
+        """Inicializa o processador Tesseract.
+
+        Args:
+            languages: Códigos de idioma (ex: ['en'], ['pt'], ['en', 'pt']).
+                       None usar apenas inglês.
+            tesseract_cmd: Caminho do executável do Tesseract. None procura no
+                       sistema.
+        """
+        if languages is None:
+            languages = ["en"]
+        self.languages = languages
+        self.tesseract_cmd = tesseract_cmd
+        self._pytesseract = None
+        self._initialized = False
+        logger.info(
+            "TesseractProcessor configurado: idiomas=%s, cmd=%s",
+            languages,
+            tesseract_cmd,
+        )
+
+    @property
+    def language_string(self) -> str:
+        """Idiomas no formato do Tesseract (ex.: ``por+eng``)."""
+        return "+".join(
+            _TESSERACT_LANG_CODES.get(code.lower(), code)
+            for code in self.languages
+        )
+
+    def load_model(self) -> None:
+        """Verifica o pacote e o executável do Tesseract.
+
+        Raises:
+            OCRProcessingError: Se o pytesseract ou o Tesseract não estiverem
+                disponíveis.
+        """
+        if self._initialized:
+            logger.debug("Tesseract model already loaded")
+            return
+
+        try:
+            import pytesseract
+        except ImportError as exc:
+            logger.error("pytesseract not installed: %s", exc)
+            raise OCRProcessingError(
+                f"pytesseract não disponível: {exc}"
+            ) from exc
+
+        command = self.tesseract_cmd or _find_tesseract()
+        if not command:
+            logger.error("Tesseract executable not found")
+            raise OCRProcessingError(
+                "Tesseract não encontrado. Instale o Tesseract OCR "
+                "(ex.: winget install UB-Mannheim.TesseractOCR) ou defina "
+                "JARVIS_TESSERACT_CMD com o caminho do executável."
+            )
+
+        pytesseract.pytesseract.tesseract_cmd = command
+        try:
+            version = pytesseract.get_tesseract_version()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error("Failed to load Tesseract: %s", exc)
+            raise OCRProcessingError(
+                f"Não foi possível carregar o Tesseract: {exc}"
+            ) from exc
+
+        self._pytesseract = pytesseract
+        self.tesseract_cmd = command
+        self._initialized = True
+        logger.info(
+            "Tesseract loaded successfully: version=%s, languages=%s",
+            version,
+            self.language_string,
+        )
+
+    def extract_text(self, image_source: "ImageSource") -> OCRResult:
+        """Extrai texto de uma imagem.
+
+        Args:
+            image_source: Objeto com ``path`` ou ``bytes``.
+
+        Returns:
+            OCRResult com texto, linhas, confiança média e número de linhas.
+
+        Raises:
+            OCRProcessingError: Se a imagem não puder ser lida ou o OCR falhar.
+        """
+        if not self._initialized:
+            self.load_model()
+
+        if self._pytesseract is None:
+            raise OCRProcessingError("Tesseract reader not initialized")
+
+        has_path = getattr(image_source, "path", None) is not None
+        has_bytes = getattr(image_source, "bytes", None) is not None
+        if not has_path and not has_bytes:
+            raise OCRProcessingError(
+                "ImageSource must have 'path' or 'bytes' attribute"
+            )
+
+        try:
+            import io
+
+            from PIL import Image
+
+            if has_path:
+                image = Image.open(image_source.path)
+            else:
+                image = Image.open(io.BytesIO(image_source.bytes))
+
+            with image:
+                data = self._pytesseract.image_to_data(
+                    image,
+                    lang=self.language_string,
+                    output_type=self._pytesseract.Output.DICT,
+                )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.error("OCR processing failed: %s", exc)
+            raise OCRProcessingError(f"Falha no processamento OCR: {exc}") from exc
+
+        text_lines = _tesseract_lines(data)
+        avg_confidence = (
+            sum(line["confidence"] for line in text_lines) / len(text_lines)
+            if text_lines
+            else 0.0
+        )
+
+        logger.debug(
+            "OCR extraction completed: %d lines, avg confidence: %.2f",
+            len(text_lines),
+            avg_confidence,
+        )
+
+        return OCRResult(
+            text=" ".join(line["text"] for line in text_lines if line["text"]),
+            lines=text_lines,
+            average_confidence=avg_confidence,
+            num_detections=len(text_lines),
+        )
+
+    def extract_text_from_bytes(self, image_bytes: bytes) -> OCRResult:
+        """Extrai texto de bytes de imagem."""
+        return self.extract_text(ImageSource(bytes_data=image_bytes))
+
+    def extract_text_from_path(self, image_path: str) -> OCRResult:
+        """Extrai texto de um arquivo de imagem."""
+        return self.extract_text(ImageSource(path=image_path))
+
+
+def _tesseract_lines(data: dict) -> List[dict]:
+    """Agrupa as palavras do Tesseract em linhas com confiança média."""
+    texts = data.get("text", [])
+    confidences = data.get("conf", [])
+    blocks = data.get("block_num", [])
+    paragraphs = data.get("par_num", [])
+    line_numbers = data.get("line_num", [])
+    grouped: dict = {}
+    for index, raw_text in enumerate(texts):
+        text = (raw_text or "").strip()
+        if not text:
+            continue
+        try:
+            confidence = float(confidences[index])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if confidence < 0:
+            continue
+        key = (
+            blocks[index] if index < len(blocks) else 0,
+            paragraphs[index] if index < len(paragraphs) else 0,
+            line_numbers[index] if index < len(line_numbers) else 0,
+        )
+        entry = grouped.setdefault(key, {"words": [], "confidences": []})
+        entry["words"].append(text)
+        entry["confidences"].append(confidence)
+
+    lines = []
+    for entry in grouped.values():
+        words = entry["words"]
+        values = entry["confidences"]
+        lines.append(
+            {
+                "text": " ".join(words),
+                "confidence": round(sum(values) / len(values), 4),
+            }
+        )
+    return lines
 
 
 class ImageSource:

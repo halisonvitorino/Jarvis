@@ -77,6 +77,7 @@ class OllamaClient(AIClient):
             "prompt": prompt,
             "system": system_prompt or "",
             "stream": False,
+            "think": False,
             "options": {
                 "temperature": temperature,
                 "top_p": top_p,
@@ -84,25 +85,7 @@ class OllamaClient(AIClient):
             },
         }
 
-        headers = {"Content-Type": "application/json"}
-
-        try:
-            req = request.Request(
-                f"{self.base_url}/api/generate",
-                data=json.dumps(payload).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            with request.urlopen(req, timeout=self.timeout) as response:
-                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(response_bytes) > MAX_RESPONSE_BYTES:
-                    raise OllamaError("A resposta do Ollama excede o limite permitido.")
-                body = json.loads(response_bytes.decode("utf-8"))
-        except (
-            error.URLError,
-            OSError,
-        ) as exc:
-            raise OllamaError("A solicitação ao Ollama falhou.") from exc
+        body = self._post_generate(payload)
 
         if not isinstance(body, dict):
             raise OllamaError("O Ollama retornou uma resposta inválida.")
@@ -135,6 +118,7 @@ class OllamaClient(AIClient):
             "prompt": prompt,
             "system": system_prompt or "",
             "stream": False,
+            "think": False,
             "images": [base64.b64encode(image_bytes).decode("ascii")],
             "options": {
                 "temperature": temperature,
@@ -143,20 +127,7 @@ class OllamaClient(AIClient):
             },
         }
 
-        try:
-            req = request.Request(
-                f"{self.base_url}/api/generate",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with request.urlopen(req, timeout=self.timeout) as response:
-                response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(response_bytes) > MAX_RESPONSE_BYTES:
-                    raise OllamaError("A resposta do Ollama excede o limite permitido.")
-                body = json.loads(response_bytes.decode("utf-8"))
-        except (error.URLError, OSError) as exc:
-            raise OllamaError("A solicitação ao Ollama falhou.") from exc
+        body = self._post_generate(payload)
 
         if not isinstance(body, dict):
             raise OllamaError("O Ollama retornou uma resposta inválida.")
@@ -165,6 +136,40 @@ class OllamaClient(AIClient):
         if not isinstance(text, str) or not text.strip():
             raise OllamaError("O Ollama retornou uma resposta vazia.")
         return text.strip()
+
+    def _post_generate(self, payload: dict[str, Any]) -> Any:
+        """Envia o payload a ``/api/generate`` e devolve o JSON.
+
+        Desliga o modo de raciocínio (``think: false``) para modelos que o
+        suportam, pois o raciocínio visível só atrasa respostas curtas. Se o
+        modelo não suportar o campo (HTTP 400), repete o pedido sem ele.
+        """
+        headers = {"Content-Type": "application/json"}
+        try:
+            return self._send_generate(payload, headers)
+        except error.HTTPError as exc:
+            if exc.code != 400 or "think" not in payload:
+                raise OllamaError("A solicitação ao Ollama falhou.") from exc
+            retry_payload = {k: v for k, v in payload.items() if k != "think"}
+            try:
+                return self._send_generate(retry_payload, headers)
+            except (error.URLError, OSError) as retry_exc:
+                raise OllamaError("A solicitação ao Ollama falhou.") from retry_exc
+        except (error.URLError, OSError) as exc:
+            raise OllamaError("A solicitação ao Ollama falhou.") from exc
+
+    def _send_generate(self, payload: dict[str, Any], headers: dict[str, str]) -> Any:
+        req = request.Request(
+            f"{self.base_url}/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with request.urlopen(req, timeout=self.timeout) as response:
+            response_bytes = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(response_bytes) > MAX_RESPONSE_BYTES:
+                raise OllamaError("A resposta do Ollama excede o limite permitido.")
+            return json.loads(response_bytes.decode("utf-8"))
 
     def is_available(self) -> bool:
         """Verifica se o servidor Ollama local está acessível."""
