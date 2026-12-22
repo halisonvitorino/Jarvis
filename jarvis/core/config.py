@@ -135,9 +135,11 @@ class Settings(BaseSettings):
     tts_max_characters: int = Field(default=2000, gt=0)
     capture_enabled: bool = Field(default=True)
 
-    # Wake Word (D-021). Desligada por padrão: exige microfone real.
+    # Wake Word (D-021). O detector existe sempre; a escuta começa desligada.
     wake_word_enabled: bool = Field(default=False)
     wake_word_phrase: str = Field(default="jarvis")
+    #: RMS mínimo da janela para chamar o STT (abaixo disso é silêncio).
+    wake_word_rms: float = Field(default=0.01, ge=0.0, le=1.0)
 
     # Automação (Fase 5). Desligada por padrão.
     automation_enabled: bool = Field(default=False)

@@ -129,6 +129,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_EMBEDDING_MODEL`                 | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (multilíngue)                                  |
 | `JARVIS_WAKE_WORD_ENABLED`               | `false`                                                       | Liga a escuta da Wake Word na inicialização                         |
 | `JARVIS_WAKE_WORD_PHRASE`                | `jarvis`                                                      | Palavra de ativação                                                 |
+| `JARVIS_WAKE_WORD_RMS`                   | `0.01`                                                        | RMS mínimo da janela para chamar o STT (descarta silêncio)           |
 | `JARVIS_AUTOMATION_ENABLED`              | `false`                                                       | Liga as rotas de controle do computador                             |
 | `JARVIS_AUTOMATION_INPUT_ENABLED`        | `false`                                                       | Liga mouse, teclado e atalhos                                       |
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |
@@ -165,18 +166,17 @@ O rodapé da barra lateral mostra o provedor e o modelo de IA ativos na sessão
 (`GET /api/llm/status`).
 A
 **Wake Word** aparece na barra de controles e alterna por
-`POST /api/voice/wake-word`. A palavra "Jarvis" tem dois caminhos de escuta:
-
-1. **Navegador (principal):** o reconhecimento de fala do próprio navegador
-   (`SpeechRecognition`) ouve a palavra, sem enviar áudio ao servidor.
-2. **Servidor (alternativa):** só é usado quando o navegador não tem essa API
-   ou ela falha. O navegador envia janelas de áudio a `/ws/voice` (só em
-   memória) e o detector do projeto aciona.
-
-Ao detectar, a interface responde e abre a captura do comando. Durante a fala
-do JARVIS a escuta pausa, para a própria voz não ativar a Wake Word.
-`JARVIS_WAKE_WORD_ENABLED=true` faz a escuta do servidor começar ligada na
-inicialização. Veja
+`POST /api/voice/wake-word`. O detector do servidor é a única fonte da
+palavra "Jarvis": o navegador envia janelas de pré-escuta a `/ws/voice` (só em
+memória), o servidor descarta janelas silenciosas abaixo de
+`JARVIS_WAKE_WORD_RMS` e compara a transcrição com a palavra inteira. Ao
+detectar, o servidor envia o evento `wake`, a interface responde e abre a
+captura do comando. Durante a fala do JARVIS a pré-escuta pausa, para a
+própria voz não ativar a Wake Word, mas o detector continua ligado. O estado
+`listening` segue o botão WAKE WORD (ligar/desligar). Só uma aba por vez é
+dona da Wake Word; uma segunda recebe `wake_busy` e vê "A Wake Word já está em
+uso em outra aba". `JARVIS_WAKE_WORD_ENABLED=true` faz a escuta do servidor
+começar ligada na inicialização. Veja
 [docs/protocolo-ws.md](docs/protocolo-ws.md) e
 [docs/contrato-http.md](docs/contrato-http.md).
 A variável de build `VITE_JARVIS_BROWSER_STT=1` liga a transcrição do

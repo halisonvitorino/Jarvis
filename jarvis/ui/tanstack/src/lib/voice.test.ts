@@ -8,10 +8,12 @@ import {
   isRecognitionSupported,
   isSpeechSupported,
   micErrorMessage,
+  playSpeech,
   recognitionErrorMessage,
   speakText,
   stopSpeaking,
   transcriptFrom,
+  type AudioWindowLike,
   type MediaDevicesLike,
   type RecognitionEventLike,
   type RecognitionLike,
@@ -268,5 +270,30 @@ describe("stopSpeaking", () => {
     stopSpeaking(undefined);
 
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("playSpeech", () => {
+  it("chama onEnded quando play() rejeita", async () => {
+    const onPlay = vi.fn();
+    const onEnded = vi.fn();
+
+    class BlockedAudio {
+      onplay: (() => void) | null = null;
+      onended: (() => void) | null = null;
+      constructor(public src: string) {}
+      play() {
+        return Promise.reject(new Error("NotAllowedError"));
+      }
+      pause() {}
+    }
+
+    const win: AudioWindowLike = { Audio: BlockedAudio };
+
+    expect(playSpeech(win, "blob:voz", { onPlay, onEnded })).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onPlay).not.toHaveBeenCalled();
+    expect(onEnded).toHaveBeenCalledTimes(1);
   });
 });

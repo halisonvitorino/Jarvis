@@ -9,11 +9,8 @@ import {
   type CaptureMessage,
 } from "@/lib/audio-capture";
 import {
-  containsWakePhrase,
   createRecognition,
-  createWakeRecognition,
   ensureMicrophoneAccess,
-  isRecognitionSupported,
   playSpeech,
   recognitionErrorMessage,
   speakableText,
@@ -171,10 +168,7 @@ function Index() {
   const [elementsBusy, setElementsBusy] = useState(false);
   // D-02: Wake Word controlada pela interface, não só pela configuração.
   const [wake, setWake] = useState<"off" | "on" | "unavailable">("off");
-  // Caminho da Wake Word: navegador (principal) ou servidor (alternativa).
-  const [wakePath, setWakePath] = useState<"browser" | "server">("browser");
   const [serverWake, setServerWake] = useState(false);
-  const wakePhraseRef = useRef("jarvis");
   // Em true enquanto a resposta falada da Wake Word toca e a captura abre.
   const [ack, setAck] = useState(false);
   const ackRef = useRef(false);
@@ -188,8 +182,6 @@ function Index() {
   const simSpeak = useRef(0);
   const recRef = useRef<RecognitionLike | null>(null);
   const captureRef = useRef<Capture | null>(null);
-  const wakeWsRef = useRef<WebSocket | null>(null);
-  const wakeCapRef = useRef<Capture | null>(null);
   const wakeOpeningRef = useRef(false);
   const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toggleMicRef = useRef<() => Promise<void>>(async () => {});
@@ -406,18 +398,9 @@ function Index() {
     )
       .then((status) => {
         if (!alive) return;
-        if (status.phrase) wakePhraseRef.current = status.phrase;
-        setServerWake(Boolean(status.available));
-        const browser = isRecognitionSupported(window as unknown as VoiceWindowLike);
-        setWake(
-          status.available
-            ? status.listening
-              ? "on"
-              : "off"
-            : browser
-              ? "off"
-              : "unavailable",
-        );
+        const available = Boolean(status.available);
+        setServerWake(available);
+        setWake(available ? (status.listening ? "on" : "off") : "unavailable");
       })
       .catch(() => {
         /* rota ausente: mantém desligada */
@@ -437,86 +420,13 @@ function Index() {
     !ack &&
     !speaking;
 
-  // Caminho principal: o próprio navegador reconhece a palavra de ativação.
+  // Caminho único da Wake Word: o microfone envia janelas de pré-escuta ao
+  // servidor (/ws/voice) e o detector do projeto aciona. Ao receber `wake`,
+  // responde em voz e abre a captura do comando (o mesmo fluxo de FALAR).
   useEffect(() => {
-    if (!wakeListening || wakePath !== "browser") return;
-    const recognition = createWakeRecognition(
-      window as unknown as VoiceWindowLike,
-    );
-    if (!recognition) {
-      // Sem a API de reconhecimento no navegador: usa a escuta do servidor.
-      setWakePath("server");
-      return;
-    }
-    let stopped = false;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
-    const armWatchdog = () => {
-      if (watchdog !== undefined) clearTimeout(watchdog);
-      // Se o reconhecimento do navegador ficar mudo, passa para o servidor.
-      watchdog = setTimeout(() => {
-        if (stopped) return;
-        stopLocal();
-        setWakePath("server");
-      }, 12000);
-    };
-    const stopLocal = () => {
-      if (stopped) return;
-      stopped = true;
-      if (watchdog !== undefined) clearTimeout(watchdog);
-      recognition.onresult = null;
-      recognition.onerror = null;
-      recognition.onend = null;
-      try {
-        recognition.abort();
-      } catch {
-        /* já parado */
-      }
-    };
-    recognition.onresult = (event) => {
-      if (stopped) return;
-      armWatchdog();
-      if (speakingRef.current || ackRef.current) return;
-      if (!containsWakePhrase(transcriptFrom(event), wakePhraseRef.current)) return;
-      stopLocal();
-      setError("");
-      announceWake();
-    };
-    recognition.onerror = (event) => {
-      if (stopped) return;
-      const code = event?.error;
-      if (code === "aborted" || code === "no-speech") return;
-      // O navegador não conseguiu ouvir: passa para a escuta do servidor.
-      stopLocal();
-      setWakePath("server");
-    };
-    recognition.onend = () => {
-      if (stopped) return;
-      try {
-        recognition.start();
-      } catch {
-        stopLocal();
-        setWakePath("server");
-      }
-    };
-    try {
-      recognition.start();
-      armWatchdog();
-    } catch {
-      stopLocal();
-      setWakePath("server");
-      return;
-    }
-    return stopLocal;
-  }, [wakeListening, wakePath]);
-
-  // Caminho alternativo: o navegador envia janelas de pré-escuta ao servidor
-  // (/ws/voice) e o detector do projeto aciona. Ao receber `wake`, responde em
-  // voz e abre a captura do comando (o mesmo fluxo de FALAR).
-  useEffect(() => {
-    if (!wakeListening || wakePath !== "server") return;
+    if (!wakeListening) return;
     if (!serverWake) {
       setWake("off");
-      setWakePath("browser");
       setError("A Wake Word não está disponível neste servidor.");
       return;
     }
@@ -531,85 +441,79 @@ function Index() {
     let stopped = false;
     let capture: Capture | null = null;
     let socket: WebSocket | null = null;
-    wakeWsRef.current = null;
     const stopLocal = () => {
       stopped = true;
       const active = capture;
       capture = null;
-      wakeCapRef.current = null;
       active?.abort();
-      if (wakeWsRef.current === socket) wakeWsRef.current = null;
       socket?.close();
     };
-    void apiPost("/api/voice/wake-word", { enabled: true })
-      .then(() => {
-        if (stopped) return;
-        try {
-          socket = new WebSocket(voiceUrl);
-        } catch {
+    try {
+      socket = new WebSocket(voiceUrl);
+    } catch {
+      setError("Não foi possível conectar à escuta da Wake Word no servidor.");
+      setWake("off");
+      return;
+    }
+    socket.onmessage = (event) => {
+      let m: { v?: number; type?: string; code?: string };
+      try {
+        m = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (m?.v !== PROTOCOL_VERSION) return;
+      if (m.type === "error" && m.code === "wake_busy") {
+        stopLocal();
+        setError("A Wake Word já está em uso em outra aba.");
+        setWake("off");
+        return;
+      }
+      if (m.type !== "wake") return;
+      stopLocal();
+      setError("");
+      announceWake();
+    };
+    socket.onerror = () => {
+      if (stopped) return;
+      setError("Não foi possível conectar à escuta da Wake Word no servidor.");
+      stopLocal();
+      setWake("off");
+    };
+    socket.onclose = () => {
+      if (stopped) return;
+      setError("A escuta da Wake Word no servidor caiu. Ligue de novo.");
+      stopLocal();
+      setWake("off");
+    };
+    socket.onopen = () => {
+      if (stopped) return;
+      void startWakeCapture({
+        media,
+        sink: (message) => {
+          if (socket?.readyState !== WebSocket.OPEN) return;
+          try {
+            socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+          } catch {
+            /* o socket fechou no meio do envio */
+          }
+        },
+      }).then((result) => {
+        if (stopped) {
+          if (result.ok) result.capture.abort();
+          return;
+        }
+        if (!result.ok) {
+          setError(result.message);
           stopLocal();
           setWake("off");
           return;
         }
-        wakeWsRef.current = socket;
-        socket.onmessage = (event) => {
-          try {
-            const m = JSON.parse(String(event.data));
-            if (m?.v !== PROTOCOL_VERSION || m.type !== "wake") return;
-          } catch {
-            return;
-          }
-          stopLocal();
-          setError("");
-          announceWake();
-        };
-        socket.onerror = () => {
-          if (stopped) return;
-          setError("Não foi possível conectar à escuta da Wake Word no servidor.");
-          stopLocal();
-          setWake("off");
-        };
-        socket.onclose = () => {
-          if (stopped) return;
-          setError("A escuta da Wake Word no servidor caiu. Ligue de novo.");
-          stopLocal();
-          setWake("off");
-        };
-        socket.onopen = () => {
-          if (stopped) return;
-          void startWakeCapture({
-            media,
-            sink: (message) => {
-              if (socket?.readyState !== WebSocket.OPEN) return;
-              try {
-                socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
-              } catch {
-                /* o socket fechou no meio do envio */
-              }
-            },
-          }).then((result) => {
-            if (stopped) {
-              if (result.ok) result.capture.abort();
-              return;
-            }
-            if (!result.ok) {
-              setError(result.message);
-              stopLocal();
-              setWake("off");
-              return;
-            }
-            capture = result.capture;
-            wakeCapRef.current = result.capture;
-          });
-        };
-      })
-      .catch(() => {
-        if (stopped) return;
-        setError("A Wake Word não está disponível neste servidor.");
-        setWake("off");
+        capture = result.capture;
       });
+    };
     return stopLocal;
-  }, [wakeListening, wakePath, serverWake]);
+  }, [wakeListening, serverWake]);
 
   /**
    * Resposta à Wake Word: fala "Sim, Halison?" e, no fim da fala, abre a
@@ -872,7 +776,7 @@ function Index() {
     setCaptureNotice("Captura concluída. A imagem final está pronta para análise.");
   }
 
-  /** Liga/desliga a Wake Word. O navegador é o caminho principal. */
+  /** Liga/desliga a Wake Word no detector do servidor. */
   async function toggleWake() {
     const next = wake !== "on";
     if (next) {
@@ -883,16 +787,18 @@ function Index() {
         setError(access.message);
         return;
       }
-      if (
-        !serverWake &&
-        !isRecognitionSupported(window as unknown as VoiceWindowLike)
-      ) {
+      if (!serverWake) {
         setWake("unavailable");
         setError("A Wake Word não está disponível neste servidor.");
         return;
       }
-      // Tenta de novo pelo navegador; o servidor fica só como alternativa.
-      setWakePath("browser");
+      try {
+        await apiPost("/api/voice/wake-word", { enabled: true });
+      } catch {
+        setWake("unavailable");
+        setError("A Wake Word não está disponível neste servidor.");
+        return;
+      }
       setWake("on");
       setError("");
       return;
@@ -901,7 +807,7 @@ function Index() {
     try {
       await apiPost("/api/voice/wake-word", { enabled: false });
     } catch {
-      /* servidor ausente: a escuta local já parou */
+      /* servidor ausente: o botão já ficou desligado */
     }
   }
 
