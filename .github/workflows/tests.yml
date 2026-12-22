@@ -109,6 +109,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Upload frontend build
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-frontend
+          path: jarvis/ui/static/
+          retention-days: 1
+
   # E2E só depois de backend e frontend prontos (A-02).
   e2e:
     name: E2E (Playwright)
@@ -138,6 +145,15 @@ jobs:
 
       - name: Install Python dependencies
         run: pip install -r requirements-dev.txt
+
+      - name: Download frontend build
+        uses: actions/download-artifact@v4
+        with:
+          name: jarvis-frontend
+          path: jarvis/ui/static/
+
+      - name: Verify frontend build
+        run: test -f jarvis/ui/static/index.html
 
       - name: Install Playwright Browsers
         run: npx playwright install --with-deps chromium
