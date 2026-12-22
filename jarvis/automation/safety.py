@@ -1,0 +1,197 @@
+"""Política de segurança das ações de controle do computador.
+
+Toda ação da Fase 5 passa por esta camada. Ela aplica quatro regras:
+
+1. A automação precisa estar ligada em ``JARVIS_AUTOMATION_ENABLED``.
+2. A troca de arquivos fica restrita às pastas permitidas.
+3. Programas precisam estar na lista permitida e não podem trazer caminho.
+4. Ações destrutivas exigem confirmação explícita.
+
+Cada ação é registrada em ``system_events`` e no log da aplicação.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+
+from jarvis.core.config import PROJECT_ROOT, Settings
+from jarvis.core.errors import JarvisError
+from jarvis.core.logger import get_logger
+from jarvis.database.connection import connect
+from jarvis.database.events import record_event
+
+logger = get_logger(__name__)
+
+
+class AutomationError(Exception):
+    """Erro de domínio da automação. ``code`` é estável para o cliente."""
+
+    code = "automation_error"
+
+
+class AutomationDisabled(AutomationError):
+    """A automação está desligada nas configurações."""
+
+    code = "automation_disabled"
+
+
+class InputDisabled(AutomationError):
+    """O controle de mouse e teclado está desligado."""
+
+    code = "input_disabled"
+
+
+class ConfirmationRequired(AutomationError):
+    """A ação destrutiva precisa da confirmação do usuário."""
+
+    code = "confirmation_required"
+
+
+class PathNotAllowed(AutomationError):
+    """O caminho está fora das pastas permitidas."""
+
+    code = "path_not_allowed"
+
+
+class ProgramNotAllowed(AutomationError):
+    """O programa não está na lista permitida ou traz um caminho."""
+
+    code = "program_not_allowed"
+
+
+#: Apelidos em português (e nomes comuns) para o executável da lista.
+PROGRAM_ALIASES = {
+    "calculadora": "calc",
+    "bloco de notas": "notepad",
+    "bloco de nota": "notepad",
+    "notas": "notepad",
+    "editor de texto": "notepad",
+    "paint": "mspaint",
+    "explorador": "explorer",
+    "explorador de arquivos": "explorer",
+    "gerenciador de tarefas": "taskmgr",
+    "painel de controle": "control",
+    "word": "winword",
+    "excel": "excel",
+    "powerpoint": "powerpnt",
+    "visual studio code": "code",
+    "vscode": "code",
+    "navegador edge": "msedge",
+    "edge": "msedge",
+    "chrome": "chrome",
+}
+
+
+class CapabilityUnavailable(AutomationError):
+    """O recurso do sistema operacional ou o pacote opcional não existe."""
+
+    code = "capability_unavailable"
+
+
+@dataclass(frozen=True)
+class SafetyPolicy:
+    """Regras de segurança derivadas de ``Settings``."""
+
+    settings: Settings
+
+    def ensure_enabled(self, *, input_control: bool = False) -> None:
+        """Recusa a ação quando a automação não está ligada."""
+        if not self.settings.automation_enabled:
+            raise AutomationDisabled("A automação está desligada nas configurações.")
+        if input_control and not self.settings.automation_input_enabled:
+            raise InputDisabled(
+                "O controle de mouse e teclado está desligado nas configurações."
+            )
+
+    def ensure_confirmation(self, confirmed: bool) -> None:
+        """Exige confirmação quando a configuração pede."""
+        if self.settings.automation_require_confirmation and not confirmed:
+            raise ConfirmationRequired("Confirme a ação antes do pedido.")
+
+    def allowed_dirs(self) -> list[Path]:
+        """Pastas permitidas, resolvidas contra a raiz do projeto."""
+        dirs: list[Path] = []
+        for item in self.settings.automation_allowed_dirs:
+            base = item if item.is_absolute() else PROJECT_ROOT / item
+            dirs.append(base.resolve())
+        return dirs
+
+    def resolve_path(self, value: str | Path) -> Path:
+        """Resolve o caminho e recusa o que fica fora das pastas permitidas.
+
+        Raises:
+            PathNotAllowed: Caminho vazio, inválido ou fora das pastas.
+        """
+        text = str(value).strip()
+        if not text:
+            raise PathNotAllowed("O caminho não pode ficar vazio.")
+        bases = self.allowed_dirs()
+        if not bases:
+            raise PathNotAllowed("Nenhuma pasta de automação está permitida.")
+        raw = Path(text)
+        if not raw.is_absolute() and ".." in re.split(r"[\\/]+", text):
+            raise PathNotAllowed("O caminho não pode conter '..'.")
+        try:
+            if raw.is_absolute():
+                candidate = raw.resolve()
+            else:
+                # Caminho relativo já ancorado na raiz do projeto: usa como
+                # está quando cai dentro de uma pasta permitida. Assim
+                # ``data/automation/nota.txt`` não duplica a pasta.
+                from_root = (PROJECT_ROOT / raw).resolve()
+                if any(from_root == base or base in from_root.parents for base in bases):
+                    candidate = from_root
+                # Caminho relativo simples = dentro da primeira pasta permitida.
+                else:
+                    candidate = (bases[0] / raw).resolve()
+        except (OSError, ValueError) as exc:
+            raise PathNotAllowed("O caminho informado não é válido.") from exc
+
+        if any(candidate == base or base in candidate.parents for base in bases):
+            return candidate
+        raise PathNotAllowed(
+            "O caminho está fora das pastas permitidas: "
+            + ", ".join(str(item) for item in bases)
+        )
+
+    def ensure_program(self, program: str) -> str:
+        """Recusa programas fora da lista permitida.
+
+        O nome não pode trazer diretório. Assim, um pedido com caminho não
+        executa um binário que não está no ``PATH``.
+
+        Raises:
+            ProgramNotAllowed: Nome vazio, com separador ou fora da lista.
+        """
+        text = program.strip()
+        if not text or "/" in text or "\\" in text:
+            raise ProgramNotAllowed(
+                f"Programa '{program}' não permitido. Informe só o nome do programa."
+            )
+        name = text.lower().removesuffix(".exe")
+        name = PROGRAM_ALIASES.get(name, name)
+        allowed = {
+            item.strip().lower().removesuffix(".exe")
+            for item in self.settings.automation_allowed_programs
+        }
+        if name not in allowed:
+            raise ProgramNotAllowed(
+                f"Programa '{program}' não permitido. "
+                "Permitidos: " + ", ".join(sorted(allowed)) + "."
+            )
+        return name
+
+    def log(self, action: str, detail: str, level: str = "INFO") -> None:
+        """Registra a ação no log e em ``system_events``. Nunca levanta erro."""
+        logger.info("automação: %s - %s", action, detail)
+        try:
+            with connect(self.settings.database_path) as connection:
+                record_event(connection, level, f"automation.{action}", detail)
+        except (JarvisError, sqlite3.Error, OSError) as exc:  # banco é melhor esforço
+            logger.warning(
+                "Não foi possível registrar o evento de automação (%s).",
+                type(exc).__name__,
+            )

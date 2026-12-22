@@ -1,0 +1,736 @@
+"""Endpoints WebSocket da API local — protocolo versionado v1.
+
+A especificação está em ``docs/protocolo-ws.md``. Toda mensagem usa o envelope
+``{"v": 1, "type": "...", ...}``; mensagem malformada vira evento ``error`` e a
+conexão continua aberta.
+
+O canal de áudio (D-001) recebe ``audio_start``, ``audio_chunk`` e ``audio_end``.
+O servidor transcreve a fala no backend (D-002) e executa o turno.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import functools
+import math
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from typing import Any, Awaitable, Callable
+
+import numpy as np
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from jarvis.brain.conversation_manager import ConversationManager
+from jarvis.brain.session_manager import SessionLimitError
+from jarvis.core.logger import get_logger
+from jarvis.ui.middlewares import is_allowed_ws_origin
+from jarvis.ui.voice_analysis import compute_bands, compute_volume, envelope_from_wav
+from jarvis.ui.ws_protocol import (
+    PROTOCOL_VERSION,
+    ProtocolError,
+    dumps,
+    parse_client_message,
+)
+from jarvis.voice.stt import SpeechToText, STTError, STTUnavailableError
+from jarvis.voice.utterance import UtteranceBuffer, UtteranceError
+
+#: Quadros por segundo do envelope ``audio`` enviado ao orb.
+AUDIO_FRAME_SECONDS = 0.03
+#: Bandas enviadas em cada quadro ``audio``.
+AUDIO_BANDS = 8
+#: Taxa das amostras recebidas em /ws/voice (mesma do navegador).
+WAKE_SAMPLE_RATE = 16000
+#: Janela enviada ao detector de Wake Word: 1,5 s.
+WAKE_WINDOW_SAMPLES = int(WAKE_SAMPLE_RATE * 1.5)
+#: Avanço entre janelas: 0,75 s (sobreposição para a palavra não ser cortada).
+WAKE_STEP_SAMPLES = int(WAKE_SAMPLE_RATE * 0.75)
+#: RMS mínimo da janela para enviar ao detector (abaixo disso é silêncio).
+DEFAULT_WAKE_MIN_RMS = 0.01
+
+logger = get_logger(__name__)
+
+
+def build_ws_router(
+    conversation_manager: ConversationManager,
+    executor: ThreadPoolExecutor,
+    stt: SpeechToText | None = None,
+    get_tts: Callable[[], Any] | None = None,
+    voice_executor: ThreadPoolExecutor | None = None,
+    get_wake_word: Callable[[], Any] | None = None,
+    wake_min_rms: float = DEFAULT_WAKE_MIN_RMS,
+) -> APIRouter:
+    router = APIRouter()
+    tts_provider = get_tts or (lambda: None)
+    # STT e TTS usam o pool de voz para não competir com o chat (Q-03).
+    voice_worker = voice_executor or executor
+    wake_provider = get_wake_word or (lambda: None)
+    #: Uma conexão /ws/voice por vez é dona da Wake Word.
+    wake_busy = False
+
+    @router.websocket("/ws/voice")
+    async def websocket_voice(websocket: WebSocket):
+        nonlocal wake_busy
+        if not is_allowed_ws_origin(websocket.headers.get("origin")):
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+
+        wake = wake_provider()
+        owns_wake = False
+        if wake is not None and getattr(wake, "is_listening", False):
+            if wake_busy:
+                await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
+                await websocket.send_text(
+                    dumps(
+                        "error",
+                        code="wake_busy",
+                        message="A Wake Word já está em uso em outra aba.",
+                    )
+                )
+                await _close_quietly(websocket)
+                return
+            wake_busy = True
+            owns_wake = True
+
+        await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
+
+        # O notificador de Wake Word e o laço principal enviam no mesmo socket.
+        voice_lock = asyncio.Lock()
+
+        async def send_voice(message_type: str, **payload: Any) -> None:
+            async with voice_lock:
+                await websocket.send_text(dumps(message_type, **payload))
+
+        wake_events: asyncio.Queue[str] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        notifier: asyncio.Task[None] | None = None
+        feeder: _WakeWindowFeeder | None = None
+        if wake is not None:
+            feeder = _WakeWindowFeeder(wake, min_rms=wake_min_rms)
+
+        if owns_wake and wake is not None:
+
+            def _on_wake(phrase: str) -> None:
+                try:
+                    loop.call_soon_threadsafe(wake_events.put_nowait, phrase)
+                except RuntimeError:
+                    pass
+
+            wake.set_callback(_on_wake)
+
+            async def _send_wake_events() -> None:
+                while True:
+                    phrase = await wake_events.get()
+                    await send_voice("wake", phrase=phrase)
+
+            notifier = asyncio.create_task(_send_wake_events())
+
+        voice_state: dict[str, Any] = {
+            "rms": 0.0,
+            "bands": [0.0] * 16,
+            "speaking": False,
+            "thinking": False,
+        }
+
+        try:
+            while True:
+                data = await websocket.receive_text()
+                try:
+                    message = parse_client_message(data)
+                except ProtocolError as exc:
+                    await send_voice("error", **exc.as_payload())
+                    continue
+
+                if message["type"] == "ping":
+                    await send_voice("pong")
+                    continue
+                if message["type"] != "audio":
+                    await send_voice(
+                        "error",
+                        code="unknown_type",
+                        message=f"Tipo não suportado em /ws/voice: "
+                        f"{message['type']}",
+                    )
+                    continue
+
+                samples = np.asarray(message.get("audio") or [], dtype=np.float32)
+                if samples.size:
+                    voice_state["rms"] = compute_volume(samples)
+                    voice_state["bands"] = compute_bands(samples)
+                    voice_state["speaking"] = voice_state["rms"] > 0.3
+                    if feeder is not None:
+                        feeder.feed(samples)
+
+                await send_voice("audio", **voice_state)
+                await asyncio.sleep(AUDIO_FRAME_SECONDS)
+
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:  # noqa: BLE001 - o socket não pode derrubar o servidor
+            print(f"WebSocket voice error: {exc}")
+        finally:
+            if notifier is not None:
+                notifier.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await notifier
+            if owns_wake and wake is not None:
+                # A sessão de pré-escuta terminou: descarta janelas antigas
+                # para não acionar de novo quando a escuta rearmar.
+                reset_pending = getattr(wake, "reset_pending", None)
+                if callable(reset_pending):
+                    reset_pending()
+                wake.set_callback(_log_wake)
+                wake_busy = False
+            await _close_quietly(websocket)
+
+    @router.websocket("/ws/chat")
+    async def websocket_chat(websocket: WebSocket):
+        """Chat por WebSocket com streaming real de resposta e canal de áudio."""
+        if not is_allowed_ws_origin(websocket.headers.get("origin")):
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
+
+        # A sessão é resolvida a cada mensagem: trocar de conversa no painel
+        # reusa a mesma conexão WebSocket com outro ``session_id``.
+        session_id: str | None = None
+        utterance = UtteranceBuffer()
+        wake = wake_provider()
+
+        ws_lock = asyncio.Lock()
+
+        async def send(message_type: str, **payload: Any) -> None:
+            """Envia uma mensagem no envelope v1, uma de cada vez."""
+            async with ws_lock:
+                await websocket.send_text(dumps(message_type, **payload))
+
+        active_turn: asyncio.Task[bool] | None = None
+        active_cancel: asyncio.Event | None = None
+
+        async def stop_active_turn() -> None:
+            """Interrompe a fala do turno atual e espera ele terminar.
+
+            A interrupção por voz manda ``audio_start`` enquanto o JARVIS
+            fala. O turno para de enviar quadros de áudio e não manda
+            ``idle``; a captura nova segue com o estado ``listening``.
+            """
+            nonlocal active_turn, active_cancel
+            if active_turn is None:
+                return
+            if active_cancel is not None:
+                active_cancel.set()
+            try:
+                await active_turn
+            except Exception as exc:  # noqa: BLE001 - erro já tratado no turno
+                logger.warning(
+                    "Falha ao encerrar turno interrompido (%s).",
+                    type(exc).__name__,
+                )
+            active_turn = None
+            active_cancel = None
+
+        def start_turn(
+            text: str,
+            turn_session_id: str | None,
+            *,
+            thinking_sent: bool = False,
+        ) -> None:
+            nonlocal active_turn, active_cancel
+            cancel = asyncio.Event()
+            active_cancel = cancel
+            active_turn = asyncio.create_task(
+                _run_turn(
+                    send,
+                    conversation_manager,
+                    executor,
+                    tts_provider(),
+                    turn_session_id,
+                    text,
+                    thinking_sent=thinking_sent,
+                    wake_word=wake,
+                    worker=voice_worker,
+                    cancel=cancel,
+                )
+            )
+
+        def current_session(
+            message: dict[str, Any],
+        ) -> tuple[str | None, dict[str, Any] | None]:
+            """Sessão do turno pedido, com o erro estruturado quando falha.
+
+            O ``session_id`` enviado na mensagem manda; o valor guardado serve
+            de fallback para mensagens sem ``session_id`` na mesma conexão.
+            """
+            nonlocal session_id
+            requested = message.get("session_id")
+            if not requested and session_id is not None:
+                return session_id, None
+            try:
+                session_id = _resolve_session(conversation_manager, requested)
+            except KeyError:
+                # C-008: sessão inexistente vira erro estruturado e a conexão
+                # continua aberta para o cliente tentar outra.
+                return None, {
+                    "code": "session_not_found",
+                    "message": f"Sessão '{requested}' não encontrada.",
+                }
+            except SessionLimitError as exc:
+                # Limite de sessões: erro estruturado, sem derrubar o socket.
+                return None, {"code": "session_limit", "message": str(exc)}
+            return session_id, None
+
+        try:
+            while True:
+                data = await websocket.receive_text()
+                try:
+                    message = parse_client_message(data)
+                except ProtocolError as exc:
+                    await websocket.send_text(dumps("error", **exc.as_payload()))
+                    continue
+
+                message_type = message["type"]
+
+                if message_type == "ping":
+                    await send("pong")
+                    continue
+
+                if message_type == "audio_start":
+                    # Interrupção por voz: falar durante a resposta para a
+                    # fala atual e abre a captura do comando novo.
+                    await stop_active_turn()
+                    try:
+                        utterance.start(
+                            sample_rate=message.get("sample_rate"),
+                            audio_format=message.get("format"),
+                        )
+                    except UtteranceError as exc:
+                        await send("error", code=exc.code, message=str(exc))
+                        continue
+                    await send("state", value="listening")
+                    continue
+
+                if message_type == "audio_chunk":
+                    try:
+                        chunk = _decode_audio(message.get("data"))
+                        utterance.add(message.get("seq"), chunk)
+                    except UtteranceError as exc:
+                        # A fala perdeu a ordem. Descarta o buffer para o
+                        # cliente começar outra fala na mesma conexão.
+                        utterance.reset()
+                        await send("error", code=exc.code, message=str(exc))
+                        continue
+                    await send("audio", **_chunk_envelope(chunk))
+                    continue
+
+                if message_type == "audio_end":
+                    if not utterance.started:
+                        await send(
+                            "error",
+                            code="invalid_state",
+                            message="audio_end chegou sem audio_start.",
+                        )
+                        continue
+                    wav_bytes = utterance.finish()
+                    session_id, session_error = current_session(message)
+                    if session_error is not None:
+                        await send("error", **session_error)
+                        continue
+                    text = await _transcribe(
+                        send, stt, voice_worker, wav_bytes, utterance_rate(message)
+                    )
+                    if text is None:
+                        await send("state", value="idle")
+                        continue
+                    # ``request_id`` só aparece quando o cliente enviou um,
+                    # para o envelope não ganhar chaves nulas (C-02).
+                    transcript_payload: dict[str, Any] = {
+                        "text": text,
+                        "client_id": message.get("client_id"),
+                    }
+                    if message.get("request_id"):
+                        transcript_payload["request_id"] = message["request_id"]
+                    await send("transcript", **transcript_payload)
+                    if not text:
+                        await send("state", value="idle")
+                        await send("audio", rms=0, bands=[])
+                        continue
+                    await stop_active_turn()
+                    start_turn(text, session_id)
+                    continue
+
+                if message_type != "user_text":
+                    await send(
+                        "error",
+                        code="unknown_type",
+                        message=f"Tipo não suportado em /ws/chat: {message_type}",
+                    )
+                    continue
+
+                text = (message.get("text") or "").strip()
+                if not text:
+                    await send(
+                        "error",
+                        code="invalid_message",
+                        message="O texto da mensagem está vazio.",
+                    )
+                    continue
+
+                session_id, session_error = current_session(message)
+                if session_error is not None:
+                    await send("error", **session_error)
+                    continue
+
+                # Um texto novo também interrompe a fala em andamento.
+                await stop_active_turn()
+                client_id = message.get("client_id")
+                await send("state", value="thinking", session_id=session_id)
+                transcript_payload = {"text": text, "client_id": client_id}
+                if message.get("request_id"):
+                    transcript_payload["request_id"] = message["request_id"]
+                await send("transcript", **transcript_payload)
+                start_turn(text, session_id, thinking_sent=True)
+
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:  # noqa: BLE001 - o socket não pode derrubar o servidor
+            print(f"WebSocket chat error: {exc}")
+        finally:
+            if active_turn is not None:
+                if active_cancel is not None:
+                    active_cancel.set()
+                active_turn.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await active_turn
+            await _close_quietly(websocket)
+
+    return router
+
+
+class _WakeWindowFeeder:
+    """Acumula amostras do microfone em memória e envia janelas ao detector.
+
+    Nada vai para disco: a janela é descartada depois de cada envio. Janelas
+    com RMS abaixo do limiar (silêncio) não vão ao detector. Quando a escuta
+    está desligada, o buffer fica vazio.
+    """
+
+    def __init__(
+        self, detector: Any, min_rms: float = DEFAULT_WAKE_MIN_RMS
+    ) -> None:
+        self._detector = detector
+        self._min_rms = min_rms
+        self._buffer = np.zeros(0, dtype=np.float32)
+
+    def feed(self, samples: np.ndarray) -> None:
+        if not getattr(self._detector, "is_listening", False):
+            self._buffer = np.zeros(0, dtype=np.float32)
+            return
+        if samples.size:
+            self._buffer = np.concatenate(
+                [self._buffer, samples.astype(np.float32)]
+            )
+        while self._buffer.size >= WAKE_WINDOW_SAMPLES:
+            window = self._buffer[:WAKE_WINDOW_SAMPLES]
+            rms = float(np.sqrt(np.mean(np.square(window))))
+            if rms >= self._min_rms:
+                self._detector.submit(window.tolist())
+            self._buffer = self._buffer[WAKE_STEP_SAMPLES:]
+
+
+def _log_wake(phrase: str) -> None:
+    """Callback padrão do detector quando nenhuma tela está conectada."""
+    logger.debug("Wake word detectada sem tela conectada: %s", phrase)
+
+
+def _resolve_session(
+    conversation_manager: ConversationManager, requested: Any
+) -> str:
+    """Valida a sessão pedida pelo cliente ou cria uma nova.
+
+    Raises:
+        KeyError: Quando o ``session_id`` enviado não existe (C-008).
+    """
+    if requested:
+        session_id = str(requested)
+        conversation_manager.get_session(session_id)
+        return session_id
+    return conversation_manager.create_session("Nova conversa").id
+
+
+def _decode_audio(data: Any) -> bytes:
+    """Decodifica o campo ``data`` de ``audio_chunk`` (base64).
+
+    Raises:
+        UtteranceError: ``invalid_audio`` quando o base64 ou o tipo é inválido.
+    """
+    if not isinstance(data, str) or not data:
+        raise UtteranceError("invalid_audio", "O campo data deve ser base64.")
+    try:
+        return base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise UtteranceError("invalid_audio", "O campo data não é base64.") from exc
+
+
+def _chunk_envelope(chunk: bytes) -> dict[str, Any]:
+    """RMS e bandas reais do bloco recebido (D-008).
+
+    Os valores vêm do microfone. Sem amostras, o quadro fica em repouso.
+    """
+    if len(chunk) < 2:
+        return {"rms": 0.0, "bands": []}
+    samples = (
+        np.frombuffer(chunk[: len(chunk) - (len(chunk) % 2)], dtype="<i2").astype(
+            np.float32
+        )
+        / 32768.0
+    )
+    return {
+        "rms": compute_volume(samples),
+        "bands": compute_bands(samples, n_bands=AUDIO_BANDS, fft_size=64),
+    }
+
+
+def utterance_rate(message: dict[str, Any]) -> int:
+    """Taxa de amostragem informada em ``audio_end``."""
+    rate = message.get("sample_rate")
+    return rate if isinstance(rate, int) else 16000
+
+
+SendMessage = Callable[..., Awaitable[None]]
+
+
+async def _transcribe(
+    send: SendMessage,
+    stt: SpeechToText | None,
+    executor: ThreadPoolExecutor,
+    wav_bytes: bytes,
+    sample_rate: int,
+) -> str | None:
+    """Transcreve a fala no backend, fora do event loop (D-002).
+
+    Returns:
+        Texto transcrito ou ``None`` quando houve erro. O erro já foi enviado.
+    """
+    if stt is None:
+        await send(
+            "error",
+            code="stt_unavailable",
+            message="A transcrição no servidor não está disponível. "
+            "Use o campo de texto.",
+        )
+        return None
+    if getattr(stt, "is_loading", False):
+        await send(
+            "error",
+            code="stt_loading",
+            message="O modelo de fala está carregando. Tente de novo.",
+        )
+        return None
+
+    loop = asyncio.get_running_loop()
+    timeout = float(getattr(stt, "timeout_seconds", 30.0))
+    try:
+        text = await asyncio.wait_for(
+            loop.run_in_executor(
+                executor,
+                functools.partial(stt.transcribe_from_bytes, wav_bytes, sample_rate),
+            ),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        await send(
+            "error",
+            code="stt_timeout",
+            message="A transcrição passou do prazo. Tente de novo.",
+        )
+        return None
+    except STTUnavailableError:
+        await send(
+            "error",
+            code="stt_unavailable",
+            message="O pacote de fala não está instalado no servidor.",
+        )
+        return None
+    except STTError as exc:
+        await send("error", code="stt_error", message=f"Falha na transcrição: {exc}")
+        return None
+    return text
+
+
+async def _run_turn(
+    send: SendMessage,
+    conversation_manager: ConversationManager,
+    executor: ThreadPoolExecutor,
+    tts: Any,
+    session_id: str | None,
+    text: str,
+    *,
+    thinking_sent: bool = False,
+    wake_word: Any = None,
+    worker: ThreadPoolExecutor | None = None,
+    cancel: asyncio.Event | None = None,
+) -> bool:
+    """Executa o turno e envia a sequência de estados.
+
+    Returns:
+        ``True`` quando o turno terminou. ``False`` quando a interrupção por
+        voz cortou a resposta antes do estado ``idle``.
+    """
+    if session_id is None:
+        await send("state", value="idle")
+        return True
+
+    if not thinking_sent:
+        await send("state", value="thinking", session_id=session_id)
+
+    try:
+        result = await _relay_stream(
+            send, conversation_manager, executor, session_id, text
+        )
+    except Exception as exc:  # noqa: BLE001 - reportado ao cliente
+        # N4/D-04: o cliente recebe mensagem estável; o detalhe fica no log.
+        logger.warning("Falha no turno WebSocket (%s).", type(exc).__name__)
+        await send(
+            "error",
+            code="provider_unavailable",
+            message="O provedor de IA está indisponível. Tente de novo.",
+        )
+        await send("state", value="idle")
+        return True
+
+    if cancel is not None and cancel.is_set():
+        return False
+
+    response_text = result.get("response", "") if result else ""
+    # Ordem do protocolo: fecha o caption e só então muda de estado.
+    await send("caption", text=response_text, final=True)
+    await send("state", value="speaking")
+
+    completed = await _emit_speech_audio(
+        send,
+        worker or executor,
+        tts,
+        response_text,
+        wake_word=wake_word,
+        cancel=cancel,
+    )
+    if not completed:
+        return False
+
+    await send("state", value="idle")
+    await send("audio", rms=0, bands=[])
+    return True
+
+
+async def _emit_speech_audio(
+    send: SendMessage,
+    executor: ThreadPoolExecutor,
+    tts: Any,
+    response_text: str,
+    *,
+    wake_word: Any = None,
+    cancel: asyncio.Event | None = None,
+) -> bool:
+    """Envia o envelope ``audio`` com os valores reais do WAV (D-008).
+
+    Sem TTS ou sem áudio, nenhum valor é inventado: a esfera fica em repouso.
+    Enquanto o JARVIS fala, a Wake Word fica pausada para o próprio TTS não
+    ativar o detector (D-021). Com ``cancel`` marcado, a fala para na hora.
+
+    Returns:
+        ``False`` quando a interrupção cortou a fala.
+    """
+    if tts is None or not response_text.strip():
+        return True
+
+    synthesize = getattr(tts, "synthesize_bytes", None)
+    if synthesize is None:
+        return True
+
+    loop = asyncio.get_running_loop()
+    if wake_word is not None:
+        wake_word.set_assistant_speaking(True)
+    try:
+        try:
+            wav_bytes = await loop.run_in_executor(executor, synthesize, response_text)
+        except Exception as exc:  # noqa: BLE001 - voz é opcional
+            logger.warning("Falha no TTS do WebSocket (%s).", type(exc).__name__)
+            return True
+
+        if cancel is not None and cancel.is_set():
+            return False
+        for frame in envelope_from_wav(wav_bytes, n_bands=AUDIO_BANDS):
+            if cancel is not None and cancel.is_set():
+                return False
+            rms = float(frame["rms"])  # type: ignore[arg-type]
+            bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
+            if not math.isfinite(rms) or rms <= 0:
+                continue
+            await send("audio", rms=rms, bands=bands)
+            await asyncio.sleep(AUDIO_FRAME_SECONDS)
+        return True
+    finally:
+        if wake_word is not None:
+            wake_word.set_assistant_speaking(False)
+
+
+async def _relay_stream(
+    send: SendMessage,
+    conversation_manager: ConversationManager,
+    executor: ThreadPoolExecutor,
+    session_id: str,
+    text: str,
+) -> dict[str, str] | None:
+    """Consome ``chat_stream`` em uma thread e repassa cada delta ao cliente.
+
+    O gerador faz I/O bloqueante (HTTP do provedor), então roda no executor; o
+    resultado volta pela fila assíncrona sem bloquear o event loop.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+    finished = object()
+
+    def worker() -> None:
+        try:
+            for event in conversation_manager.chat_stream(
+                session_id=session_id, message=text
+            ):
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+        except Exception as exc:  # noqa: BLE001 - repassado ao endpoint
+            loop.call_soon_threadsafe(queue.put_nowait, exc)
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, finished)
+
+    future = loop.run_in_executor(executor, worker)
+    accumulated = ""
+    result: dict[str, str] | None = None
+
+    try:
+        while True:
+            event = await queue.get()
+            if event is finished:
+                break
+            if isinstance(event, BaseException):
+                raise event
+            if event["type"] == "delta":
+                accumulated += event["text"]
+                await send("caption", text=accumulated, final=False)
+            elif event["type"] == "done":
+                result = event["result"]
+    finally:
+        # A thread já terminou quando o sentinela foi enfileirado.
+        await future
+
+    return result
+
+
+async def _close_quietly(websocket: WebSocket) -> None:
+    try:
+        await websocket.close()
+    except Exception:  # noqa: BLE001 - já fechado
+        pass
