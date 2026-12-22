@@ -76,6 +76,7 @@ Em desenvolvimento, `.env.development` define os valores de 8001:
 | ----------------- | ----------------------------- | ----------------------------------- |
 | `VITE_JARVIS_API` | `window.location.origin`      | base das chamadas HTTP (`/api/...`) |
 | `VITE_JARVIS_WS`  | derivada de `VITE_JARVIS_API` | URL do `/ws/chat`                   |
+| `VITE_JARVIS_AVATAR` | ligado                     | `0` volta ao orb atual (avatar expressivo é o padrão) |
 
 A API libera CORS e `connect-src` do CSP apenas para origens de loopback
 (`localhost` / `127.0.0.1`, qualquer porta), e o protocolo WebSocket é

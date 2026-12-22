@@ -296,8 +296,27 @@ function Index() {
   useEffect(() => {
     let dispose: (() => void) | undefined;
     let alive = true;
-    import("@/components/orb").then(({ createOrb }) => {
-      if (alive && canvasRef.current) dispose = createOrb(canvasRef.current, () => data.current);
+    const startOrb = () => {
+      import("@/components/orb").then(({ createOrb }) => {
+        if (alive && canvasRef.current)
+          dispose = createOrb(canvasRef.current, () => data.current);
+      });
+    };
+    // Feature flag do avatar expressivo (VITE_JARVIS_AVATAR=0 volta ao orb).
+    // Mesmo contrato OrbInput; se o avatar falhar, cai para o orb.
+    import("@/components/avatar/avatar-mapping").then(({ avatarEnabled }) => {
+      if (!alive || !avatarEnabled()) {
+        if (alive) startOrb();
+        return;
+      }
+      import("@/components/avatar/avatar")
+        .then(({ createAvatar }) => {
+          if (alive && canvasRef.current)
+            dispose = createAvatar(canvasRef.current, () => data.current);
+        })
+        .catch(() => {
+          if (alive) startOrb();
+        });
     });
     return () => {
       alive = false;
