@@ -38,11 +38,25 @@ _STOP = object()
 
 
 def _normalize_text(text: str) -> str:
-    """Texto em minúsculas e sem acentos, para comparar com a palavra."""
+    """Texto em minúsculas, sem acentos e sem pontuação, com palavras separadas."""
     decomposed = unicodedata.normalize("NFD", text)
-    return "".join(
+    without_marks = "".join(
         char for char in decomposed if unicodedata.category(char) != "Mn"
-    ).lower().strip()
+    ).lower()
+    spaced = "".join(
+        char if char.isalnum() else " " for char in without_marks
+    )
+    return " ".join(spaced.split())
+
+
+def _find_wake_word(text: str, wake_words: Sequence[str]) -> str | None:
+    """Devolve a palavra de ativação que aparece como palavra inteira no texto."""
+    said = f" {_normalize_text(text)} "
+    for wake_word in wake_words:
+        word = _normalize_text(wake_word)
+        if word and f" {word} " in said:
+            return wake_word
+    return None
 
 
 class WakeWordError(Exception):
@@ -92,12 +106,7 @@ class TranscriptWakeWordProvider:
         except STTError as exc:
             logger.debug("Falha STT no provedor de wake word: %s", exc)
             return 0.0
-        lowered = _normalize_text(text)
-        return (
-            1.0
-            if any(_normalize_text(word) in lowered for word in self.wake_words)
-            else 0.0
-        )
+        return 1.0 if _find_wake_word(text, self.wake_words) else 0.0
 
 
 class WakeWordDetector:
@@ -241,14 +250,13 @@ class WakeWordDetector:
         """
         if not text or not self._is_listening:
             return False
-        lowered = _normalize_text(text)
-        for wake_word in self.wake_words:
-            if _normalize_text(wake_word) in lowered:
-                logger.info("Wake word no texto: '%s'", wake_word)
-                if self._callback is not None:
-                    self._callback(wake_word)
-                return True
-        return False
+        wake_word = _find_wake_word(text, self.wake_words)
+        if wake_word is None:
+            return False
+        logger.info("Wake word no texto: '%s'", wake_word)
+        if self._callback is not None:
+            self._callback(wake_word)
+        return True
 
     def process_audio(self, audio_path: str) -> Optional[str]:
         """Transcreve um arquivo e verifica a palavra.
@@ -281,21 +289,24 @@ class WakeWordDetector:
                 break
             self._process(item, generation=generation)  # type: ignore[arg-type]
 
+    def _is_stale(self, generation: int | None, token: int | None) -> bool:
+        """Diz se a janela não vale mais (parou, pausou ou foi descartada)."""
+        return (
+            not self._is_listening
+            or self._assistant_speaking
+            or (generation is not None and generation != self._generation)
+            or (token is not None and token != self._reset_token)
+        )
+
     def _process(
         self, samples: Sequence[float], generation: int | None = None
     ) -> bool:
         """Aplica limiar, contagem e cooldown a uma janela."""
-        if not self._is_listening or self._assistant_speaking:
-            return False
-        if generation is not None and generation != self._generation:
+        if self._is_stale(generation, None):
             return False
         token = self._reset_token
         score = float(self.provider.detect(samples))
-        if not self._is_listening or self._assistant_speaking:
-            return False
-        if generation is not None and generation != self._generation:
-            return False
-        if token != self._reset_token:
+        if self._is_stale(generation, token):
             return False
         if score < self.threshold:
             self._hits = 0
@@ -311,11 +322,7 @@ class WakeWordDetector:
         token: int | None = None,
     ) -> bool:
         """Conta uma detecção acima do limiar e aplica o cooldown."""
-        if not self._is_listening:
-            return False
-        if generation is not None and generation != self._generation:
-            return False
-        if token is not None and token != self._reset_token:
+        if self._is_stale(generation, token):
             return False
         self._hits += 1
         if self._hits < self.required_hits:

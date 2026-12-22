@@ -46,6 +46,8 @@ WAKE_SAMPLE_RATE = 16000
 WAKE_WINDOW_SAMPLES = int(WAKE_SAMPLE_RATE * 1.5)
 #: Avanço entre janelas: 0,75 s (sobreposição para a palavra não ser cortada).
 WAKE_STEP_SAMPLES = int(WAKE_SAMPLE_RATE * 0.75)
+#: RMS mínimo da janela para enviar ao detector (abaixo disso é silêncio).
+DEFAULT_WAKE_MIN_RMS = 0.01
 
 logger = get_logger(__name__)
 
@@ -57,20 +59,42 @@ def build_ws_router(
     get_tts: Callable[[], Any] | None = None,
     voice_executor: ThreadPoolExecutor | None = None,
     get_wake_word: Callable[[], Any] | None = None,
+    wake_min_rms: float = DEFAULT_WAKE_MIN_RMS,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
     # STT e TTS usam o pool de voz para não competir com o chat (Q-03).
     voice_worker = voice_executor or executor
     wake_provider = get_wake_word or (lambda: None)
+    #: Uma conexão /ws/voice por vez é dona da Wake Word.
+    wake_busy = False
 
     @router.websocket("/ws/voice")
     async def websocket_voice(websocket: WebSocket):
+        nonlocal wake_busy
         if not is_allowed_ws_origin(websocket.headers.get("origin")):
             await websocket.close(code=1008)
             return
 
         await websocket.accept()
+
+        wake = wake_provider()
+        owns_wake = False
+        if wake is not None and getattr(wake, "is_listening", False):
+            if wake_busy:
+                await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
+                await websocket.send_text(
+                    dumps(
+                        "error",
+                        code="wake_busy",
+                        message="A Wake Word já está em uso em outra aba.",
+                    )
+                )
+                await _close_quietly(websocket)
+                return
+            wake_busy = True
+            owns_wake = True
+
         await websocket.send_text(dumps("hello", protocol=PROTOCOL_VERSION))
 
         # O notificador de Wake Word e o laço principal enviam no mesmo socket.
@@ -80,13 +104,14 @@ def build_ws_router(
             async with voice_lock:
                 await websocket.send_text(dumps(message_type, **payload))
 
-        wake = wake_provider()
         wake_events: asyncio.Queue[str] = asyncio.Queue()
         loop = asyncio.get_running_loop()
         notifier: asyncio.Task[None] | None = None
         feeder: _WakeWindowFeeder | None = None
         if wake is not None:
-            feeder = _WakeWindowFeeder(wake)
+            feeder = _WakeWindowFeeder(wake, min_rms=wake_min_rms)
+
+        if owns_wake and wake is not None:
 
             def _on_wake(phrase: str) -> None:
                 try:
@@ -151,13 +176,14 @@ def build_ws_router(
                 notifier.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await notifier
-            if wake is not None:
+            if owns_wake and wake is not None:
                 # A sessão de pré-escuta terminou: descarta janelas antigas
                 # para não acionar de novo quando a escuta rearmar.
                 reset_pending = getattr(wake, "reset_pending", None)
                 if callable(reset_pending):
                     reset_pending()
                 wake.set_callback(_log_wake)
+                wake_busy = False
             await _close_quietly(websocket)
 
     @router.websocket("/ws/chat")
@@ -388,12 +414,16 @@ def build_ws_router(
 class _WakeWindowFeeder:
     """Acumula amostras do microfone em memória e envia janelas ao detector.
 
-    Nada vai para disco: a janela é descartada depois de cada envio. Quando a
-    escuta está desligada, o buffer fica vazio.
+    Nada vai para disco: a janela é descartada depois de cada envio. Janelas
+    com RMS abaixo do limiar (silêncio) não vão ao detector. Quando a escuta
+    está desligada, o buffer fica vazio.
     """
 
-    def __init__(self, detector: Any) -> None:
+    def __init__(
+        self, detector: Any, min_rms: float = DEFAULT_WAKE_MIN_RMS
+    ) -> None:
         self._detector = detector
+        self._min_rms = min_rms
         self._buffer = np.zeros(0, dtype=np.float32)
 
     def feed(self, samples: np.ndarray) -> None:
@@ -406,13 +436,15 @@ class _WakeWindowFeeder:
             )
         while self._buffer.size >= WAKE_WINDOW_SAMPLES:
             window = self._buffer[:WAKE_WINDOW_SAMPLES]
-            self._detector.submit(window.tolist())
+            rms = float(np.sqrt(np.mean(np.square(window))))
+            if rms >= self._min_rms:
+                self._detector.submit(window.tolist())
             self._buffer = self._buffer[WAKE_STEP_SAMPLES:]
 
 
 def _log_wake(phrase: str) -> None:
     """Callback padrão do detector quando nenhuma tela está conectada."""
-    logger.info("Wake word detectada: %s", phrase)
+    logger.debug("Wake word detectada sem tela conectada: %s", phrase)
 
 
 def _resolve_session(

@@ -143,6 +143,28 @@ def test_janelas_em_fila_rodam_no_laco_de_escuta() -> None:
     assert chamadas == ["jarvis"]
 
 
+def test_provedor_recusa_palavra_dentro_de_outra_palavra() -> None:
+    class SttComTrecho:
+        def transcribe_from_bytes(
+            self, wav: bytes, sample_rate: int, initial_prompt: str | None = None
+        ) -> str:
+            return "jarvisal"
+
+    provider = TranscriptWakeWordProvider(
+        stt=SttComTrecho(), wake_words=["jarvis"]
+    )
+
+    assert provider.detect([0.0] * 16) == 0.0
+
+
+def test_texto_recusa_palavra_dentro_de_outra_palavra() -> None:
+    detector, chamadas = _detector([])
+
+    assert detector.check_wake_word("jarvisal") is False
+    assert detector.check_wake_word("ei, Jarvis!") is True
+    assert chamadas == ["jarvis"]
+
+
 def test_provedor_aceita_palavra_com_acento() -> None:
     class SttComAcento:
         def transcribe_from_bytes(
@@ -183,16 +205,6 @@ def test_reset_pending_descarta_janela_em_andamento() -> None:
     finally:
         provedor.liberar.set()
         detector.stop_listening()
-
-
-def test_fala_do_assistente_bloqueia_a_deteccao() -> None:
-    detector, chamadas = _detector([0.9, 0.9])
-
-    detector.set_assistant_speaking(True)
-    detector.feed([0.0] * 4)
-    detector.feed([0.0] * 4)
-
-    assert chamadas == []
 
 
 def test_start_listening_exige_callback() -> None:

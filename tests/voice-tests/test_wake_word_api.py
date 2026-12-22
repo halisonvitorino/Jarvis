@@ -176,3 +176,67 @@ def test_feeder_nao_guarda_amostras_com_escuta_desligada() -> None:
     detector.is_listening = True
     feeder.feed(np.ones(WAKE_STEP_SAMPLES, dtype=np.float32))
     assert detector.janelas == []
+
+
+def test_feeder_descarta_janela_silenciosa() -> None:
+    detector = _DetectorFalso()
+    feeder = _WakeWindowFeeder(detector, min_rms=0.05)
+
+    feeder.feed(np.zeros(WAKE_WINDOW_SAMPLES, dtype=np.float32))
+    assert detector.janelas == []
+
+    feeder = _WakeWindowFeeder(detector, min_rms=0.05)
+    feeder.feed(np.full(WAKE_WINDOW_SAMPLES, 0.2, dtype=np.float32))
+    assert len(detector.janelas) == 1
+
+
+def test_filtro_rms_da_configuracao_ignora_audio_baixo(make_client, tmp_path) -> None:
+    stt = FakeSTT(text="Jarvis")
+    app = _app(tmp_path, stt=stt, wake_word_enabled=True, wake_word_rms=0.5)
+    with make_client(app) as client:
+        with abrir_ws(client, "/ws/voice") as ws:
+            receber(ws)  # hello
+            for _ in range(9):
+                enviar(ws, type="audio", audio=_quadro(0.1))
+                assert receber(ws)["type"] == "audio"
+            enviar(ws, type="ping")
+            eventos: list[dict] = []
+            for _ in range(5):
+                mensagem = receber(ws)
+                eventos.append(mensagem)
+                if mensagem.get("type") == "pong":
+                    break
+
+    assert eventos[-1] == {"v": 1, "type": "pong"}
+    assert all(evento.get("type") != "wake" for evento in eventos)
+    assert stt.calls == []
+
+
+def test_segunda_conexao_recebe_wake_busy_e_dona_libera_ao_fechar(
+    make_client, tmp_path
+) -> None:
+    stt = FakeSTT(text="Jarvis")
+    app = _app(tmp_path, stt=stt, wake_word_enabled=True)
+    with make_client(app) as client:
+        with abrir_ws(client, "/ws/voice") as dona:
+            assert receber(dona)["type"] == "hello"
+            with abrir_ws(client, "/ws/voice") as segunda:
+                assert receber(segunda)["type"] == "hello"
+                erro = receber(segunda)
+            assert erro["type"] == "error"
+            assert erro["code"] == "wake_busy"
+            assert "outra aba" in erro["message"]
+            enviar(dona, type="ping")
+            assert receber(dona)["type"] == "pong"
+        with abrir_ws(client, "/ws/voice") as nova:
+            assert receber(nova)["type"] == "hello"
+            for _ in range(9):
+                enviar(nova, type="audio", audio=_quadro(0.1))
+            eventos = []
+            for _ in range(40):
+                mensagem = receber(nova)
+                eventos.append(mensagem)
+                if mensagem.get("type") == "wake":
+                    break
+
+    assert any(evento.get("type") == "wake" for evento in eventos)

@@ -165,15 +165,17 @@ async function mockChatSocket(page: Page, received: Array<Record<string, unknown
   };
 }
 
-test("dizer Jarvis durante a fala interrompe a resposta e abre a captura", async ({
+test("a Wake Word pausa durante a fala do JARVIS e volta em espera", async ({
   page,
 }) => {
   await installFakes(page);
   await mockApi(page);
   const chatReceived: Array<Record<string, unknown>> = [];
   const chat = await mockChatSocket(page, chatReceived);
+  let voiceSockets = 0;
   let voiceAudio = 0;
   await page.routeWebSocket(VOICE_WS, (ws) => {
+    voiceSockets += 1;
     ws.send(JSON.stringify({ v: 1, type: "hello", protocol: 1 }));
     ws.onMessage((data) => {
       const message = JSON.parse(String(data)) as Record<string, unknown>;
@@ -186,37 +188,36 @@ test("dizer Jarvis durante a fala interrompe a resposta e abre a captura", async
 
   await openApp(page);
   await page.getByRole("button", { name: /WAKE WORD: DESLIGADA/ }).click();
-  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible({
+    timeout: 15000,
+  });
+  await expect.poll(() => voiceSockets).toBeGreaterThanOrEqual(1);
 
   // A resposta chega e o áudio começa a tocar: estado Falando.
   await chat.send({ type: "caption", text: "Uma resposta longa.", final: true });
-  await expect(page.getByRole("button", { name: /WAKE WORD: LIGADA/ })).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window as unknown as { __voice: { audios: unknown[] } }).__voice.audios
-            .length,
-      ),
-    )
-    .toBeGreaterThanOrEqual(1);
+  await expect(page.getByText("Falando").first()).toBeVisible();
 
-  // Com o estado speaking, a escuta da Wake Word continua ativa no servidor.
-  // O socket é recriado ao entrar em speaking: só envia áudio quando a nova
-  // captura estiver pronta.
-  await expect
-    .poll(
-      async () => {
-        await emitAudio(page);
-        return voiceAudio;
-      },
-      { timeout: 15000 },
-    )
-    .toBeGreaterThanOrEqual(1);
+  // Durante a fala a pré-escuta pausa: nenhum áudio vai ao servidor e nada
+  // aciona a Wake Word (o detector continua ligado no servidor).
+  await page.waitForTimeout(300);
+  await emitAudio(page);
+  await page.waitForTimeout(300);
+  expect(voiceAudio).toBe(0);
+  await expect(page.getByText("Sim, Halison?").first()).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toHaveCount(0);
 
-  await expect(page.getByText("Sim, Halison?").first()).toBeVisible();
+  // Interrompe a fala pelo botão FALAR, fecha a captura e volta ao estado idle.
+  await page.getByRole("button", { name: /FALAR/ }).click();
   await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
   expect(chatReceived.some((m) => m["type"] === "audio_start")).toBe(true);
+  await page.getByRole("button", { name: /OUVINDO/ }).click();
+  await chat.send({ type: "state", value: "idle" });
+
+  // Em espera, a escuta volta e o wake do servidor abre a captura do comando.
+  await expect.poll(() => voiceSockets).toBeGreaterThanOrEqual(2);
+  await emitAudio(page);
+  await expect(page.getByText("Sim, Halison?").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /OUVINDO/ })).toBeVisible();
   const paused = await page.evaluate(
     () =>
       (

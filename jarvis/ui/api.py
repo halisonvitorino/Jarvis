@@ -219,6 +219,7 @@ def create_app(
             lambda: tts,
             voice_executor=voice_executor,
             get_wake_word=lambda: getattr(app.state, "wake_word", None),
+            wake_min_rms=resolved.wake_word_rms,
         )
     )
     return app

@@ -117,10 +117,10 @@ corta a fala do turno atual:
 
 O turno interrompido para de enviar quadros `audio` e **não** envia `state:
 idle` nem `audio` de repouso. O estado de fala do detector de Wake Word
-(`set_assistant_speaking`) volta a `false` na hora. No navegador, dizer
-"Jarvis" durante a fala (com a Wake Word ligada) ou tocar em FALAR cala o
-áudio e abre a captura do comando novo; um texto novo enviado também cala o
-áudio.
+(`set_assistant_speaking`) volta a `false` na hora. Durante a fala a
+pré-escuta da Wake Word fica pausada (o detector continua ligado); tocar em
+FALAR cala o áudio e abre a captura do comando novo; um texto novo enviado
+também cala o áudio.
 
 ### 4.4 Códigos de erro
 
@@ -143,9 +143,10 @@ idle` nem `audio` de repouso. O estado de fala do detector de Wake Word
 | `stt_timeout`          | A transcrição passou do prazo                                 | não              |
 | `stt_error`            | Falha interna na transcrição                                  | não              |
 | `provider_unavailable` | Todos os provedores de IA falharam durante o turno              | não              |
+| `wake_busy`            | Outra conexão `/ws/voice` já é dona da Wake Word                 | sim              |
 
-Somente falha de `Origin` (close 1008) e desconexão do cliente encerram o
-socket.
+Somente falha de `Origin` (close 1008), `wake_busy` e desconexão do cliente
+encerram o socket.
 
 ## 5. Rotas HTTP de voz e visão
 
@@ -229,17 +230,20 @@ terceiros ficam no log do servidor, nunca no envelope (N4/D-04).
 - `GET /api/voice/wake-word` informa `available`/`listening`; o `POST`
   correspondente liga e desliga a escuta (D-02). O detector é criado sempre na
   inicialização; `JARVIS_WAKE_WORD_ENABLED=true` só faz a escuta começar
-  ligada. Durante o TTS o detector é pausado (`set_assistant_speaking`) para o
-  próprio áudio não disparar a palavra.
-- A Wake Word tem dois caminhos no cliente. O principal é o navegador:
-  `SpeechRecognition` contínuo compara o texto reconhecido com a palavra de
-  ativação, sem enviar áudio ao servidor. O caminho do servidor só é usado
-  quando o navegador não tem essa API ou ela falha (por exemplo, erro
-  `network` ou `service-not-allowed`).
-- No caminho do servidor, o cliente envia blocos `audio` a `/ws/voice`. O
-  servidor junta as amostras em memória (janela de 1,5 s, avanço de 0,75 s),
-  transcreve cada janela e compara com a palavra de ativação. Duas janelas
+  ligada. O `listening` segue o botão WAKE WORD: a pausa durante o TTS e a
+  captura do comando não desligam o detector. Durante o TTS o detector é
+  pausado (`set_assistant_speaking`) para o próprio áudio não disparar a
+  palavra.
+- A Wake Word usa como fonte única o detector do servidor. O cliente captura o
+  microfone e envia blocos `audio` a `/ws/voice`. O servidor junta as amostras
+  em memória (janela de 1,5 s, avanço de 0,75 s), descarta janelas com RMS
+  abaixo de `JARVIS_WAKE_WORD_RMS` (padrão `0.01`), transcreve cada janela e
+  compara com a palavra de ativação como palavra inteira. Duas janelas
   seguidas acionam o detector (cooldown de 3 s). Ao acionar, o servidor envia
   `{ "v": 1, "type": "wake", "phrase": "jarvis" }` no mesmo socket, e a
   interface abre a captura do comando em `/ws/chat`. Nada é gravado em disco.
   Sem `audio` recebido, o detector não dispara.
+- Apenas uma conexão `/ws/voice` por vez é dona da Wake Word. Uma segunda
+  recebe `hello` seguido de `error` com `code: "wake_busy"` e a conexão fecha;
+  a interface mostra "A Wake Word já está em uso em outra aba". Ao fechar a
+  dona, a próxima conexão pode assumir.

@@ -25,8 +25,14 @@ texto de exceção interna ou corpo de erro de provedor.
 | POST | `/api/vision/elements` | `{image (base64), image_mime?, html_elements?}` | `{width, height, count, elements: [{kind, text, x, y, width, height, confidence}]}`; `kind` = `text`, `box`, `button`, `input`, `link`, `heading`, `select` ou `textarea`; `422`/`imagem_invalida` para imagem ilegível; `503`/`elements_unavailable` sem Tesseract |
 | GET | `/api/llm/status?session_id=` | — | `{provider, model, source}`: provedor e modelo ativos na sessão (`source` = `session` ou `default`) |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
-| POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503` quando a Wake Word não está configurada |
+| POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503`/`wake_word_unavailable` só quando o detector não pôde ser criado |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
+
+O detector de Wake Word é criado sempre que a voz está disponível. Ele inicia
+parado e o `POST /api/voice/wake-word` liga e desliga a escuta; o `GET` devolve
+`available: true` mesmo com a escuta desligada. `JARVIS_WAKE_WORD_ENABLED=true`
+só faz a escuta começar ligada. O `503` ocorre quando o detector não pôde ser
+criado ou alternado, não por falta de configuração.
 
 ### Erros estáveis do `/api/chat`
 
