@@ -36,7 +36,9 @@ class _CountingModel:
     def __init__(self, *args, **kwargs) -> None:
         type(self).construcoes += 1
 
-    def transcribe(self, audio, language=None, vad_filter=True):  # noqa: ANN001
+    def transcribe(  # noqa: ANN001
+        self, audio, language=None, vad_filter=True, initial_prompt=None
+    ):
         return iter(type(self).segmentos), None
 
 

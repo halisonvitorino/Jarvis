@@ -109,6 +109,7 @@ def test_pyproject_declara_os_extras_de_voz_e_visao():
     assert "mss" in visao
     assert "easyocr" in visao
     assert "pytesseract" in visao
+    assert "opencv-python-headless" in visao
     assert "pypdf" in visao
     assert "python-docx" in visao
     assert "Pillow" in visao

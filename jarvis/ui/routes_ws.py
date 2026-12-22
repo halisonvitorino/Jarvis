@@ -152,6 +152,11 @@ def build_ws_router(
                 with suppress(asyncio.CancelledError, Exception):
                     await notifier
             if wake is not None:
+                # A sessão de pré-escuta terminou: descarta janelas antigas
+                # para não acionar de novo quando a escuta rearmar.
+                reset_pending = getattr(wake, "reset_pending", None)
+                if callable(reset_pending):
+                    reset_pending()
                 wake.set_callback(_log_wake)
             await _close_quietly(websocket)
 

@@ -25,12 +25,8 @@ import {
   type RecognitionLike,
   type VoiceWindowLike,
 } from "@/lib/voice";
-import {
-  captureMonitorFrame,
-  captureScreenFrame,
-  listMonitors,
-  type MonitorList,
-} from "@/lib/screen-capture";
+import { captureMonitorFrame } from "@/lib/screen-capture";
+import { collectHtmlElements } from "@/lib/html-elements";
 import {
   ScreenCaptureEditor,
   type NewCaptureResult,
@@ -41,6 +37,11 @@ import {
   formatDocumentSize,
   validateDocument,
 } from "@/lib/document-upload";
+import {
+  elementBoxLabel,
+  elementKindLabel,
+  type VisualElement,
+} from "@/lib/vision-elements";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -131,7 +132,6 @@ function Index() {
   const wsRef = useRef<WebSocket | null>(null);
   const [state, setState] = useState("idle");
   const [caption, setCaption] = useState("");
-  const [url, setUrl] = useState(WS_URL);
   const [conn, setConn] = useState<Conn>("connecting");
   const [voice, setVoice] = useState<(typeof VOICES)[number]["id"]>("medio");
   const [convs, setConvs] = useState<Conv[]>([]);
@@ -143,13 +143,18 @@ function Index() {
   const [sim, setSim] = useState(false);
   const [sound, setSound] = useState(true);
   // D-03: captura de tela com consentimento explícito antes de qualquer envio.
-  const [shot, setShot] = useState<{ image: string; label: string } | null>(null);
+  const [shot, setShot] = useState<{
+    image: string;
+    label: string;
+    width: number;
+    height: number;
+  } | null>(null);
   const [shotBusy, setShotBusy] = useState(false);
   // Editor de captura: recorte, anotações e envio posterior ao chat.
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [captureNotice, setCaptureNotice] = useState("");
-  // Seletor de monitores do servidor: escolhe um monitor ou todos juntos.
-  const [monitorPicker, setMonitorPicker] = useState<MonitorList | null>(null);
+  // Provedor e modelo de IA ativos na sessão (mostrados no rodapé).
+  const [llm, setLlm] = useState<{ provider: string; model: string } | null>(null);
   // Item 9: documento pendente para o próximo turno (PDF, DOCX ou texto).
   const [doc, setDoc] = useState<{
     name: string;
@@ -157,6 +162,13 @@ function Index() {
     size: number;
   } | null>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  // Item 10: elementos visuais identificados na captura pendente.
+  const [elements, setElements] = useState<{
+    width: number;
+    height: number;
+    items: VisualElement[];
+  } | null>(null);
+  const [elementsBusy, setElementsBusy] = useState(false);
   // D-02: Wake Word controlada pela interface, não só pela configuração.
   const [wake, setWake] = useState<"off" | "on" | "unavailable">("off");
   // Caminho da Wake Word: navegador (principal) ou servidor (alternativa).
@@ -178,6 +190,8 @@ function Index() {
   const captureRef = useRef<Capture | null>(null);
   const wakeWsRef = useRef<WebSocket | null>(null);
   const wakeCapRef = useRef<Capture | null>(null);
+  const wakeOpeningRef = useRef(false);
+  const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toggleMicRef = useRef<() => Promise<void>>(async () => {});
   const activeRef = useRef("");
   activeRef.current = activeId;
@@ -299,7 +313,7 @@ function Index() {
     const open = () => {
       setConn("connecting");
       try {
-        ws = new WebSocket(url);
+        ws = new WebSocket(WS_URL);
         wsRef.current = ws;
       } catch {
         timer = setTimeout(open, 1500);
@@ -363,7 +377,7 @@ function Index() {
       ws?.close();
       wsRef.current = null;
     };
-  }, [url]);
+  }, []);
 
   // D-02: estado inicial da Wake Word vindo do servidor.
   useEffect(() => {
@@ -416,9 +430,20 @@ function Index() {
       return;
     }
     let stopped = false;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const armWatchdog = () => {
+      if (watchdog !== undefined) clearTimeout(watchdog);
+      // Se o reconhecimento do navegador ficar mudo, passa para o servidor.
+      watchdog = setTimeout(() => {
+        if (stopped) return;
+        stopLocal();
+        setWakePath("server");
+      }, 12000);
+    };
     const stopLocal = () => {
       if (stopped) return;
       stopped = true;
+      if (watchdog !== undefined) clearTimeout(watchdog);
       recognition.onresult = null;
       recognition.onerror = null;
       recognition.onend = null;
@@ -429,7 +454,9 @@ function Index() {
       }
     };
     recognition.onresult = (event) => {
-      if (stopped || speakingRef.current || ackRef.current) return;
+      if (stopped) return;
+      armWatchdog();
+      if (speakingRef.current || ackRef.current) return;
       if (!containsWakePhrase(transcriptFrom(event), wakePhraseRef.current)) return;
       stopLocal();
       setError("");
@@ -454,6 +481,7 @@ function Index() {
     };
     try {
       recognition.start();
+      armWatchdog();
     } catch {
       stopLocal();
       setWakePath("server");
@@ -480,7 +508,7 @@ function Index() {
       setError("Este navegador não entrega o microfone. Use o campo de texto.");
       return;
     }
-    const voiceUrl = url.replace(/\/ws\/chat\/?$/, "/ws/voice");
+    const voiceUrl = WS_URL.replace(/\/ws\/chat\/?$/, "/ws/voice");
     let stopped = false;
     let capture: Capture | null = null;
     let socket: WebSocket | null = null;
@@ -562,12 +590,26 @@ function Index() {
         setWake("off");
       });
     return stopLocal;
-  }, [wakeListening, wakePath, serverWake, url]);
+  }, [wakeListening, wakePath, serverWake]);
 
   /**
    * Resposta à Wake Word: fala "Sim, Halison?" e, no fim da fala, abre a
    * captura do comando. Sem voz disponível, abre a captura na hora.
    */
+  function finishWake() {
+    if (!ackRef.current || wakeOpeningRef.current) return;
+    wakeOpeningRef.current = true;
+    if (wakeTimerRef.current !== null) {
+      clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = null;
+    }
+    void toggleMicRef.current().finally(() => {
+      wakeOpeningRef.current = false;
+      ackRef.current = false;
+      setAck(false);
+    });
+  }
+
   function announceWake() {
     if (ackRef.current) return;
     // Interrompe a fala em andamento antes de responder e abrir a captura.
@@ -576,12 +618,10 @@ function Index() {
     setAck(true);
     setCaption(WAKE_REPLY);
     addMsg("jarvis", WAKE_REPLY);
-    say(WAKE_REPLY, () => {
-      void toggleMicRef.current().finally(() => {
-        ackRef.current = false;
-        setAck(false);
-      });
-    });
+    // Se a fala falhar ou não terminar, o microfone abre mesmo assim.
+    if (wakeTimerRef.current !== null) clearTimeout(wakeTimerRef.current);
+    wakeTimerRef.current = setTimeout(finishWake, 8000);
+    say(WAKE_REPLY, finishWake);
   }
 
   // Simulation
@@ -697,9 +737,8 @@ function Index() {
   };
 
   /**
-   * Pede a captura real ao navegador (tela, janela ou aba no seletor nativo) e
-   * abre o editor com o primeiro quadro estático. As faixas de mídia já foram
-   * encerradas antes de abrir o editor.
+   * Captura o monitor principal no servidor e abre direto o editor de captura,
+   * sem o seletor de compartilhamento do navegador.
    */
   async function captureFromBrowser() {
     if (shotBusy) return;
@@ -707,54 +746,12 @@ function Index() {
     setError("");
     setCaptureNotice("");
     try {
-      const result = await captureScreenFrame();
+      const result = await captureMonitorFrame(API_BASE, 1);
       if (!result.ok) {
         setError(result.message);
         return;
       }
-      setEditor({
-        id: Date.now(),
-        image: result.image,
-        width: result.width,
-        height: result.height,
-      });
-    } finally {
-      setShotBusy(false);
-    }
-  }
-
-  /** Abre o seletor de monitores do servidor (captura por monitor ou todos). */
-  async function openMonitors() {
-    if (shotBusy) return;
-    setShotBusy(true);
-    setError("");
-    setCaptureNotice("");
-    try {
-      const list = await listMonitors(API_BASE);
-      if (!list.available || list.count === 0) {
-        setError(
-          "Não foi possível listar os monitores do servidor. Use CAPTURAR TELA pelo navegador.",
-        );
-        return;
-      }
-      setMonitorPicker(list);
-    } finally {
-      setShotBusy(false);
-    }
-  }
-
-  /** Captura no servidor o monitor escolhido (0 = todos combinados). */
-  async function captureFromServer(monitor: number) {
-    if (shotBusy) return;
-    setShotBusy(true);
-    setError("");
-    try {
-      const result = await captureMonitorFrame(API_BASE, monitor);
-      if (!result.ok) {
-        setError(result.message);
-        return;
-      }
-      setMonitorPicker(null);
+      setElements(null);
       setEditor({
         id: Date.now(),
         image: result.image,
@@ -768,7 +765,7 @@ function Index() {
 
   /** Nova captura pedida no editor: troca a imagem atual só quando der certo. */
   async function newCaptureFromEditor(): Promise<NewCaptureResult> {
-    const result = await captureScreenFrame();
+    const result = await captureMonitorFrame(API_BASE, 1);
     if (!result.ok) return { ok: false, message: result.message };
     setEditor((current) => ({
       id: (current?.id ?? 0) + 1,
@@ -799,12 +796,58 @@ function Index() {
     }
   }
 
+  /** Identifica textos e molduras na captura pendente (item 10). */
+  async function identifyElements() {
+    if (elementsBusy) return;
+    if (!shot) {
+      setError("Capture a tela primeiro para identificar elementos.");
+      return;
+    }
+    setElementsBusy(true);
+    setError("");
+    try {
+      const htmlElements = collectHtmlElements(
+        document as unknown as { querySelectorAll: (s: string) => ArrayLike<never> },
+        window as unknown as { screenX?: number; screenY?: number; screen?: { width?: number } },
+        shot.width,
+        shot.height,
+      );
+      const res = await apiPost<{
+        width: number;
+        height: number;
+        elements: VisualElement[];
+      }>("/api/vision/elements", {
+        image: shot.image,
+        image_mime: "image/png",
+        html_elements: htmlElements,
+      });
+      setElements({ width: res.width, height: res.height, items: res.elements });
+      setCaptureNotice(
+        `${res.elements.length} elemento(s) visual(is) identificado(s).`,
+      );
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Não foi possível identificar elementos visuais.",
+      );
+    } finally {
+      setElementsBusy(false);
+    }
+  }
+
   /** Conclui o editor: a imagem final fica pendente para o próximo turno do chat. */
   function finishEditor(result: { image: string; width: number; height: number }) {
     const base64 = result.image.includes(",")
       ? result.image.slice(result.image.indexOf(",") + 1)
       : result.image;
-    setShot({ image: base64, label: `${result.width}×${result.height}` });
+    setShot({
+      image: base64,
+      label: `${result.width}×${result.height}`,
+      width: result.width,
+      height: result.height,
+    });
+    setElements(null);
     setEditor(null);
     setError("");
     setCaptureNotice("Captura concluída. A imagem final está pronta para análise.");
@@ -884,6 +927,7 @@ function Index() {
         const res = await apiPost<{ response: string }>("/api/chat", body);
         setShot(null);
         setDoc(null);
+        setElements(null);
         addMsg("jarvis", res.response);
         setCaption(res.response);
         say(res.response);
@@ -1026,6 +1070,29 @@ function Index() {
     }
   }
 
+  // Provedor e modelo de IA ativos na sessão atual (rodapé da barra lateral).
+  useEffect(() => {
+    if (!activeId) return;
+    let alive = true;
+    const load = () => {
+      apiGet<{ provider: string; model: string }>(
+        `/api/llm/status?session_id=${encodeURIComponent(activeId)}`,
+      )
+        .then((res) => {
+          if (alive) setLlm({ provider: res.provider, model: res.model });
+        })
+        .catch(() => {
+          if (alive) setLlm(null);
+        });
+    };
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [activeId, state]);
+
   const active = convs.find((c) => c.id === activeId);
   const shown = convs
     .filter((c) => c.title.toLowerCase().includes(query.toLowerCase()))
@@ -1125,6 +1192,15 @@ function Index() {
             <span>HORA</span>
             <span>{now ? new Date(now).toLocaleTimeString("pt-BR") : "--:--:--"}</span>
           </div>
+          <div
+            className="flex justify-between gap-2"
+            title={llm ? `${llm.provider} · ${llm.model}` : undefined}
+          >
+            <span>LLM</span>
+            <span className="max-w-[170px] truncate text-right text-primary">
+              {llm ? `${llm.provider} · ${llm.model}` : "—"}
+            </span>
+          </div>
         </div>
       </aside>
 
@@ -1184,6 +1260,46 @@ function Index() {
         </div>
 
         <div className="z-10 space-y-2 border-t border-border bg-card/40 p-4 backdrop-blur-md">
+          {elements && (
+            <div
+              role="region"
+              aria-label="Elementos visuais identificados"
+              className="rounded-md border border-border bg-background/60 p-2 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-primary">
+                  🔎 {elements.items.length} elemento(s) · {elements.width}×
+                  {elements.height}
+                </span>
+                <button
+                  onClick={() => setElements(null)}
+                  aria-label="Fechar elementos visuais"
+                  className="rounded border border-border px-2 py-0.5 hover:bg-secondary"
+                >
+                  ×
+                </button>
+              </div>
+              <ul className="mt-1 max-h-32 space-y-0.5 overflow-auto">
+                {elements.items.slice(0, 40).map((el, index) => (
+                  <li key={`${el.kind}-${index}`} className="truncate">
+                    <span className="text-primary">
+                      {elementKindLabel(el.kind)}
+                    </span>
+                    {el.text && <span> {el.text}</span>}
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · {elementBoxLabel(el)}
+                    </span>
+                  </li>
+                ))}
+                {elements.items.length > 40 && (
+                  <li className="text-muted-foreground">
+                    … e mais {elements.items.length - 40}
+                  </li>
+                )}
+              </ul>
+            </div>
+          )}
           {(shot || doc || captureNotice) && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               {doc && (
@@ -1209,7 +1325,10 @@ function Index() {
                   />
                   <span className="text-primary">Imagem pronta · {shot.label}</span>
                   <button
-                    onClick={() => setShot(null)}
+                    onClick={() => {
+                      setShot(null);
+                      setElements(null);
+                    }}
                     aria-label="Descartar captura de tela"
                     className="rounded border border-border px-2 py-0.5 hover:bg-secondary"
                   >
@@ -1307,11 +1426,11 @@ function Index() {
                   {shotBusy ? "CAPTURANDO…" : "📷 CAPTURAR TELA"}
                 </button>
                 <button
-                  onClick={() => void openMonitors()}
-                  disabled={shotBusy}
+                  onClick={() => void identifyElements()}
+                  disabled={elementsBusy}
                   className="rounded-md border border-border px-3 py-1.5 hover:bg-secondary disabled:opacity-50"
                 >
-                  🖥 MONITORES
+                  {elementsBusy ? "ANALISANDO…" : "🔎 ELEMENTOS"}
                 </button>
                 <button
                   onClick={() => docInputRef.current?.click()}
@@ -1345,12 +1464,6 @@ function Index() {
                 >
                   {sound ? "VOZ: LIGADA" : "VOZ: MUDA"}
                 </button>
-                <input
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  aria-label="Endereço do WebSocket"
-                  className="w-64 rounded-md border border-input bg-background px-3 py-1.5"
-                />
               </>
             )}
           </div>
@@ -1393,58 +1506,6 @@ function Index() {
           <div ref={endRef} />
         </div>
       </aside>
-
-      {monitorPicker && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="monitor-picker-title"
-        >
-          <div className="w-full max-w-sm rounded-lg border border-primary/40 bg-card p-4 shadow-xl">
-            <h2
-              id="monitor-picker-title"
-              className="text-xs uppercase tracking-[0.3em] text-primary"
-            >
-              Escolher monitor
-            </h2>
-            <p className="mt-2 text-xs text-muted-foreground">
-              A captura usa as telas do computador que roda o servidor.
-            </p>
-            <div className="mt-3 flex flex-col gap-2">
-              <button
-                onClick={() => void captureFromServer(0)}
-                disabled={shotBusy}
-                className="rounded-md border border-primary/60 bg-primary/10 px-3 py-2 text-left text-sm text-primary hover:bg-primary/20 disabled:opacity-50"
-              >
-                Todas as telas
-                {monitorPicker.combined
-                  ? ` · ${monitorPicker.combined.width}×${monitorPicker.combined.height}`
-                  : ""}
-              </button>
-              {monitorPicker.monitors.map((monitor) => (
-                <button
-                  key={monitor.index}
-                  onClick={() => void captureFromServer(monitor.index)}
-                  disabled={shotBusy}
-                  className="rounded-md border border-border px-3 py-2 text-left text-sm hover:bg-secondary disabled:opacity-50"
-                >
-                  Monitor {monitor.index}
-                  {monitor.primary ? " (principal)" : ""} · {monitor.width}×{monitor.height}
-                </button>
-              ))}
-            </div>
-            <div className="mt-3 flex justify-end">
-              <button
-                onClick={() => setMonitorPicker(null)}
-                className="rounded border border-border px-3 py-1 text-xs hover:bg-secondary"
-              >
-                CANCELAR
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {editor && (
         <ScreenCaptureEditor

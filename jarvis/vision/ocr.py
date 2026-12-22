@@ -360,17 +360,11 @@ class TesseractProcessor:
             self.language_string,
         )
 
-    def extract_text(self, image_source: "ImageSource") -> OCRResult:
-        """Extrai texto de uma imagem.
-
-        Args:
-            image_source: Objeto com ``path`` ou ``bytes``.
-
-        Returns:
-            OCRResult com texto, linhas, confiança média e número de linhas.
+    def _run_data(self, image_source: "ImageSource") -> dict:
+        """Abre a imagem e devolve os dados brutos do ``image_to_data``.
 
         Raises:
-            OCRProcessingError: Se a imagem não puder ser lida ou o OCR falhar.
+            OCRProcessingError: Fonte inválida ou falha ao abrir a imagem.
         """
         if not self._initialized:
             self.load_model()
@@ -396,7 +390,7 @@ class TesseractProcessor:
                 image = Image.open(io.BytesIO(image_source.bytes))
 
             with image:
-                data = self._pytesseract.image_to_data(
+                return self._pytesseract.image_to_data(
                     image,
                     lang=self.language_string,
                     output_type=self._pytesseract.Output.DICT,
@@ -404,6 +398,20 @@ class TesseractProcessor:
         except Exception as exc:  # pylint: disable=broad-except
             logger.error("OCR processing failed: %s", exc)
             raise OCRProcessingError(f"Falha no processamento OCR: {exc}") from exc
+
+    def extract_text(self, image_source: "ImageSource") -> OCRResult:
+        """Extrai texto de uma imagem.
+
+        Args:
+            image_source: Objeto com ``path`` ou ``bytes``.
+
+        Returns:
+            OCRResult com texto, linhas, confiança média e número de linhas.
+
+        Raises:
+            OCRProcessingError: Se a imagem não puder ser lida ou o OCR falhar.
+        """
+        data = self._run_data(image_source)
 
         text_lines = _tesseract_lines(data)
         avg_confidence = (
@@ -433,14 +441,31 @@ class TesseractProcessor:
         """Extrai texto de um arquivo de imagem."""
         return self.extract_text(ImageSource(path=image_path))
 
+    def extract_lines_with_boxes(self, image_bytes: bytes) -> List[dict]:
+        """Extrai as linhas de texto com a caixa delimitadora de cada uma.
 
-def _tesseract_lines(data: dict) -> List[dict]:
+        Returns:
+            Lista de dicionários com ``text``, ``confidence``, ``x``, ``y``,
+            ``width`` e ``height``. Usada pela identificação de elementos.
+
+        Raises:
+            OCRProcessingError: Se a imagem não puder ser lida ou o OCR falhar.
+        """
+        data = self._run_data(ImageSource(bytes_data=image_bytes))
+        return _tesseract_lines(data, with_boxes=True)
+
+
+def _tesseract_lines(data: dict, *, with_boxes: bool = False) -> List[dict]:
     """Agrupa as palavras do Tesseract em linhas com confiança média."""
     texts = data.get("text", [])
     confidences = data.get("conf", [])
     blocks = data.get("block_num", [])
     paragraphs = data.get("par_num", [])
     line_numbers = data.get("line_num", [])
+    lefts = data.get("left", [])
+    tops = data.get("top", [])
+    widths = data.get("width", [])
+    heights = data.get("height", [])
     grouped: dict = {}
     for index, raw_text in enumerate(texts):
         text = (raw_text or "").strip()
@@ -460,17 +485,44 @@ def _tesseract_lines(data: dict) -> List[dict]:
         entry = grouped.setdefault(key, {"words": [], "confidences": []})
         entry["words"].append(text)
         entry["confidences"].append(confidence)
+        if (
+            with_boxes
+            and index < len(lefts)
+            and index < len(tops)
+            and index < len(widths)
+            and index < len(heights)
+        ):
+            left = float(lefts[index])
+            top = float(tops[index])
+            entry.setdefault("lefts", []).append(left)
+            entry.setdefault("tops", []).append(top)
+            entry.setdefault("rights", []).append(left + float(widths[index]))
+            entry.setdefault("bottoms", []).append(top + float(heights[index]))
 
     lines = []
     for entry in grouped.values():
         words = entry["words"]
         values = entry["confidences"]
-        lines.append(
-            {
-                "text": " ".join(words),
-                "confidence": round(sum(values) / len(values), 4),
-            }
-        )
+        line = {
+            "text": " ".join(words),
+            "confidence": round(sum(values) / len(values), 4),
+        }
+        if with_boxes:
+            left_values = entry.get("lefts") or [0.0]
+            top_values = entry.get("tops") or [0.0]
+            right_values = entry.get("rights") or [0.0]
+            bottom_values = entry.get("bottoms") or [0.0]
+            x = int(round(min(left_values)))
+            y = int(round(min(top_values)))
+            line.update(
+                {
+                    "x": x,
+                    "y": y,
+                    "width": int(round(max(right_values))) - x,
+                    "height": int(round(max(bottom_values))) - y,
+                }
+            )
+        lines.append(line)
     return lines
 
 

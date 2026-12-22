@@ -181,9 +181,10 @@ class DocumentReader:
             raise DocumentReadError(f"Falha ao ler o documento DOCX: {exc}") from exc
 
     def _read_text(self, data: bytes) -> str:
-        for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        for encoding in ("utf-8-sig", "cp1252"):
             try:
                 return data.decode(encoding)
             except UnicodeDecodeError:
                 continue
-        raise DocumentReadError("Falha ao decodificar o documento de texto.")
+        # latin-1 aceita qualquer byte; fecha a leitura sem erro.
+        return data.decode("latin-1")

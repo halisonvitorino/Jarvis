@@ -270,10 +270,9 @@ def test_chat_rejeita_extensao_nao_suportada(make_client) -> None:
 
 
 def test_chat_rejeita_documento_sem_nome(make_client) -> None:
-    sessao = make_client(_app(PromptClient())).post(
-        "/api/sessions", json={"title": "documento"}
-    ).json()
-    resposta = make_client(_app(PromptClient())).post(
+    cliente = make_client(_app(PromptClient()))
+    sessao = cliente.post("/api/sessions", json={"title": "documento"}).json()
+    resposta = cliente.post(
         "/api/chat",
         json={
             "session_id": sessao["session_id"],
@@ -283,13 +282,13 @@ def test_chat_rejeita_documento_sem_nome(make_client) -> None:
     )
 
     assert resposta.status_code == 422
+    assert "nome" in resposta.json()["detail"]
 
 
 def test_chat_rejeita_base64_invalido(make_client) -> None:
-    sessao = make_client(_app(PromptClient())).post(
-        "/api/sessions", json={"title": "documento"}
-    ).json()
-    resposta = make_client(_app(PromptClient())).post(
+    cliente = make_client(_app(PromptClient()))
+    sessao = cliente.post("/api/sessions", json={"title": "documento"}).json()
+    resposta = cliente.post(
         "/api/chat",
         json={
             "session_id": sessao["session_id"],

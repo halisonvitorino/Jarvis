@@ -154,6 +154,7 @@ socket.
 | `POST /api/voice/speak`  | `{"text": "..."}` (até 2.000 caracteres)        | `audio/wav` com `Cache-Control: no-store`  |
 | `GET /api/vision/monitors` | — | `{"available", "count", "monitors", "combined"}` |
 | `POST /api/vision/capture` | `{"monitor": 1, "confirm": true}` | `{"image", "width", "height", "format"}` |
+| `POST /api/vision/elements` | `{"image": "...", "image_mime": "image/png"}` | `{"width", "height", "count", "elements"}` |
 | `POST /api/chat`          | `session_id`, `message`, `image` (base64), `image_mime`, `document` (base64), `document_name` | resposta do turno |
 
 - `/api/voice/speak` devolve `503`/`tts_unavailable` sem o Piper.
@@ -163,6 +164,7 @@ socket.
 - A captura passa do limite de 5 MiB? O servidor reduz a imagem.
 - `/api/chat` com imagem aceita `image/png`, `image/jpeg` e `image/webp`.
 - Tipo de imagem inválido devolve `422`. Imagem acima de 5 MiB devolve `413`.
+- `/api/vision/elements` identifica linhas de texto (OCR com posição) e molduras retangulares (OpenCV). Cada elemento tem `kind` (`text` ou `box`), `text`, `x`, `y`, `width`, `height` e `confidence`. Imagem ilegível devolve `422`/`imagem_invalida`; sem Tesseract devolve `503`/`elements_unavailable`. Não grava em disco.
 - Sem provedor com visão, `/api/chat` devolve `503`/`vision_unsupported`.
 - O histórico guarda a mensagem com a marca `[imagem]`. O binário não fica.
 - `/api/chat` com `document` e `document_name` lê PDF, DOCX, TXT, MD, CSV, JSON, LOG ou XML (até 5 MiB; até 10.000 caracteres no prompt). O texto entra com a marca `[Documento: nome]`. Extensão inválida ou documento sem texto devolve `422`; acima de 5 MiB devolve `413`.

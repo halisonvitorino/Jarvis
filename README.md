@@ -149,12 +149,20 @@ opcional `pyautogui` vem no extra `automation`.
 A voz usa `faster-whisper` para transcrever e `piper-tts` para sintetizar.
 O navegador captura o microfone e envia blocos de 250 ms ao servidor.
 O servidor devolve o WAV em `POST /api/voice/speak`. O navegador reproduz.
-O botão **CAPTURAR TELA** abre o seletor nativo do navegador
-(`getDisplayMedia`): o usuário escolhe tela, janela ou aba e o primeiro quadro
-vira uma imagem estática; as faixas de mídia são encerradas na hora. O editor
+O botão **CAPTURAR TELA** captura o monitor principal no servidor
+(`POST /api/vision/capture`) e abre direto o editor, sem o seletor de
+compartilhamento do navegador. O editor
 permite recortar a área, fazer anotações (caneta, seta, retângulo, desfoque e
 texto), copiar, baixar PNG ou concluir; a imagem final fica pendente e é
-enviada no próximo turno de `/api/chat`. A
+enviada no próximo turno de `/api/chat`. O botão **📄 DOCUMENTO** anexa PDF,
+DOCX ou texto (TXT, MD, CSV, JSON, LOG, XML) de até 5 MiB ao próximo turno;
+o servidor extrai até 10.000 caracteres e envia o texto ao modelo, sem gravar
+o arquivo em disco. O botão **🔎 ELEMENTOS** analisa a captura pendente:
+os elementos visíveis do HTML da página (botões, links, campos e títulos) são
+enviados com posição e têm prioridade; OCR e OpenCV completam o restante.
+O rodapé da barra lateral mostra o provedor e o modelo de IA ativos na sessão
+(`GET /api/llm/status`).
+A
 **Wake Word** aparece na barra de controles e alterna por
 `POST /api/voice/wake-word`. A palavra "Jarvis" tem dois caminhos de escuta:
 

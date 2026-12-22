@@ -22,6 +22,8 @@ texto de exceção interna ou corpo de erro de provedor.
 | POST | `/api/voice/speak` | `{text}` (≤ 2000 caracteres) | `audio/wav` (`Cache-Control: no-store`) |
 | GET | `/api/vision/monitors` | — | `{available, count, monitors: [{index, left, top, width, height, primary}], combined}` |
 | POST | `/api/vision/capture` | `{monitor?, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64); `monitor: 0` = todos os monitores combinados; `400`/`invalid_monitor` para índice inexistente |
+| POST | `/api/vision/elements` | `{image (base64), image_mime?, html_elements?}` | `{width, height, count, elements: [{kind, text, x, y, width, height, confidence}]}`; `kind` = `text`, `box`, `button`, `input`, `link`, `heading`, `select` ou `textarea`; `422`/`imagem_invalida` para imagem ilegível; `503`/`elements_unavailable` sem Tesseract |
+| GET | `/api/llm/status?session_id=` | — | `{provider, model, source}`: provedor e modelo ativos na sessão (`source` = `session` ou `default`) |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503` quando a Wake Word não está configurada |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
@@ -33,9 +35,11 @@ texto de exceção interna ou corpo de erro de provedor.
 | `404` | sessão inexistente |
 | `409` | `request_id` reutilizado com outra mensagem (`IdempotencyConflictError`) |
 | `413` | corpo, imagem ou documento acima do limite (8 MiB corpo, 5 MiB imagem/documento) |
-| `422` | payload inválido (mensagem vazia, imagem fora dos tipos aceitos, documento ausente/inválido/sem texto ou tipo não suportado) |
+| `422` | payload inválido (mensagem vazia, imagem fora dos tipos aceitos, documento sem nome, inválido, sem texto ou tipo não suportado) |
 | `503` | todos os provedores indisponíveis, TTS indisponível ou nenhum provedor aceita imagem |
 | `500` | erro inesperado, com mensagem genérica |
+
+`POST /api/vision/elements` aceita `image/png`, `image/jpeg` e `image/webp` de até 5 MiB (base64, como em `/api/chat`). Linhas de texto usam OCR do Tesseract com posição; molduras retangulares (botões, campos, painéis) usam OpenCV. O texto dentro de uma moldura fica no elemento `box` (`confidence` é a média do texto ou `null` sem texto). `html_elements` (opcional, até 400 itens, cada um com `kind`, `text`, `x`, `y`, `width`, `height` em pixels da imagem) são elementos da página HTML lidos pela interface; eles têm prioridade e as linhas/molduras que se sobrepõem a eles são descartadas. A rota não grava imagem em disco.
 
 Documento aceito em `document` (base64) com `document_name` contendo a extensão. Formatos: `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.log` e `.xml`. O servidor extrai até 10.000 caracteres e envia o texto ao modelo com a marca `[Documento: nome]`; o binário não vai para o banco. O texto extraído pode seguir junto com `image`.
 

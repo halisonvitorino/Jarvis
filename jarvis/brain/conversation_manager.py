@@ -141,6 +141,11 @@ class ConversationManager:
         repr=False,
     )
     _completed_requests_lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    #: Último provedor/modelo usado em cada sessão (para a interface).
+    _session_llm: dict[str, dict[str, str]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _session_llm_lock: Lock = field(default_factory=Lock, init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Monta o cérebro a partir do ``Settings`` recebido (C-01).
@@ -202,6 +207,47 @@ class ConversationManager:
     def list_sessions(self) -> list[ChatSession]:
         sessions = [self.get_session(session.id) for session in self.session_manager.list_sessions()]
         return sorted(sessions, key=lambda session: session.updated_at, reverse=True)
+
+    def llm_status(self, session_id: str | None = None) -> dict[str, Any]:
+        """Devolve o provedor e o modelo ativos para a sessão pedida.
+
+        Depois de um turno, usa o provedor/modelo que respondeu naquela sessão.
+        Antes do primeiro turno, usa o primeiro provedor disponível na ordem
+        configurada, com o primeiro modelo da cadeia.
+        """
+        if session_id:
+            with self._session_llm_lock:
+                stored = self._session_llm.get(str(session_id))
+            if stored is not None:
+                return {**stored, "source": "session"}
+        provider = self._default_active_provider()
+        models = self.model_router.resolve_models(provider)
+        return {
+            "provider": provider,
+            "model": models[0] if models else "",
+            "source": "default",
+        }
+
+    def _default_active_provider(self) -> str:
+        """Primeiro provedor disponível na ordem configurada."""
+        assert self.registry is not None  # definido em __post_init__
+        for name in self.model_router.providers:
+            try:
+                if self.registry.spec(name).client.is_available():
+                    return name
+            except Exception:  # noqa: BLE001 - provedor inválido é ignorado
+                continue
+        return self.model_router.provider
+
+    def _remember_session_llm(
+        self, session_key: str, provider: str, model: str
+    ) -> None:
+        """Guarda o provedor/modelo do último turno da sessão (limitado)."""
+        with self._session_llm_lock:
+            self._session_llm[session_key] = {"provider": provider, "model": model}
+            while len(self._session_llm) > MAX_SESSION_LOCKS:
+                oldest = next(iter(self._session_llm))
+                del self._session_llm[oldest]
 
     def _get_session_lock(self, session_id: str) -> RLock:
         """Lock por sessão, com poda dos locks livres quando o mapa cresce (Q-03)."""
@@ -446,6 +492,7 @@ class ConversationManager:
             model = AUTOMATION_PROVIDER
         else:
             model = used_model or self.model_router.resolve_model(used_provider)
+        self._remember_session_llm(session_key, used_provider, model)
         result = {
             "session_id": session_id,
             "title": session.title,

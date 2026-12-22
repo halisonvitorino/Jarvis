@@ -14,6 +14,7 @@ import logging
 import queue
 import threading
 import time
+import unicodedata
 from collections.abc import Sequence
 from typing import Callable, List, Optional, Protocol, runtime_checkable
 
@@ -34,6 +35,14 @@ MAX_PENDING_WINDOWS = 4
 PROVIDER_SAMPLE_RATE = 16000
 #: Marca o fim do laço de escuta.
 _STOP = object()
+
+
+def _normalize_text(text: str) -> str:
+    """Texto em minúsculas e sem acentos, para comparar com a palavra."""
+    decomposed = unicodedata.normalize("NFD", text)
+    return "".join(
+        char for char in decomposed if unicodedata.category(char) != "Mn"
+    ).lower().strip()
 
 
 class WakeWordError(Exception):
@@ -83,8 +92,12 @@ class TranscriptWakeWordProvider:
         except STTError as exc:
             logger.debug("Falha STT no provedor de wake word: %s", exc)
             return 0.0
-        lowered = text.lower().strip()
-        return 1.0 if any(word in lowered for word in self.wake_words) else 0.0
+        lowered = _normalize_text(text)
+        return (
+            1.0
+            if any(_normalize_text(word) in lowered for word in self.wake_words)
+            else 0.0
+        )
 
 
 class WakeWordDetector:
@@ -126,6 +139,10 @@ class WakeWordDetector:
         self._assistant_speaking = False
         self._queue: queue.Queue[object] = queue.Queue()
         self._worker: threading.Thread | None = None
+        #: Muda a cada ligar/desligar; invalida workers antigos.
+        self._generation = 0
+        #: Muda ao descartar janelas; invalida detecções em andamento.
+        self._reset_token = 0
         logger.info("WakeWordDetector inicializado: palavras=%s", self.wake_words)
 
     @property
@@ -156,9 +173,15 @@ class WakeWordDetector:
             return
         self._is_listening = True
         self._hits = 0
-        self._queue = queue.Queue()
+        self._generation += 1
+        generation = self._generation
+        work_queue: queue.Queue[object] = queue.Queue()
+        self._queue = work_queue
         self._worker = threading.Thread(
-            target=self._consume, name="jarvis-wake-word", daemon=True
+            target=self._consume,
+            args=(work_queue, generation),
+            name="jarvis-wake-word",
+            daemon=True,
         )
         self._worker.start()
         logger.info("Escuta de wake word iniciada: %s", self.wake_words)
@@ -167,12 +190,29 @@ class WakeWordDetector:
         """Encerra o laço de escuta. O callback não roda depois desta chamada."""
         self._is_listening = False
         self._hits = 0
+        # Invalida o worker atual: uma transcrição em andamento não aciona
+        # depois de desligar nem interfere numa nova escuta.
+        self._generation += 1
         self._queue.put(_STOP)
         worker = self._worker
         if worker is not None and worker.is_alive():
             worker.join(timeout=1.0)
         self._worker = None
         logger.debug("Escuta de wake word parada")
+
+    def reset_pending(self) -> None:
+        """Descarta janelas enfileiradas e detecções em andamento.
+
+        Usado quando a conexão de pré-escuta termina: uma janela antiga não
+        pode acionar a escuta rearmada nem chamar o callback depois do fim.
+        """
+        self._hits = 0
+        self._reset_token += 1
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
 
     def submit(self, samples: Sequence[float]) -> None:
         """Entrega uma janela ao laço de escuta."""
@@ -201,9 +241,9 @@ class WakeWordDetector:
         """
         if not text or not self._is_listening:
             return False
-        lowered = text.lower().strip()
+        lowered = _normalize_text(text)
         for wake_word in self.wake_words:
-            if wake_word.lower() in lowered:
+            if _normalize_text(wake_word) in lowered:
                 logger.info("Wake word no texto: '%s'", wake_word)
                 if self._callback is not None:
                     self._callback(wake_word)
@@ -228,29 +268,55 @@ class WakeWordDetector:
             ) from exc
         return text if self.check_wake_word(text) else None
 
-    def _consume(self) -> None:
-        """Laço de segundo plano: consome as janelas da fila."""
-        while self._is_listening:
+    def _consume(
+        self, work_queue: queue.Queue[object], generation: int
+    ) -> None:
+        """Laço de segundo plano: consome as janelas da própria geração."""
+        while self._is_listening and generation == self._generation:
             try:
-                item = self._queue.get(timeout=0.1)
+                item = work_queue.get(timeout=0.1)
             except queue.Empty:
                 continue
             if item is _STOP:
                 break
-            self._process(item)  # type: ignore[arg-type]
+            self._process(item, generation=generation)  # type: ignore[arg-type]
 
-    def _process(self, samples: Sequence[float]) -> bool:
+    def _process(
+        self, samples: Sequence[float], generation: int | None = None
+    ) -> bool:
         """Aplica limiar, contagem e cooldown a uma janela."""
         if not self._is_listening or self._assistant_speaking:
             return False
+        if generation is not None and generation != self._generation:
+            return False
+        token = self._reset_token
         score = float(self.provider.detect(samples))
+        if not self._is_listening or self._assistant_speaking:
+            return False
+        if generation is not None and generation != self._generation:
+            return False
+        if token != self._reset_token:
+            return False
         if score < self.threshold:
             self._hits = 0
             return False
-        return self._register_hit(self.wake_words[0])
+        return self._register_hit(
+            self.wake_words[0], generation=generation, token=token
+        )
 
-    def _register_hit(self, text: str) -> bool:
+    def _register_hit(
+        self,
+        text: str,
+        generation: int | None = None,
+        token: int | None = None,
+    ) -> bool:
         """Conta uma detecção acima do limiar e aplica o cooldown."""
+        if not self._is_listening:
+            return False
+        if generation is not None and generation != self._generation:
+            return False
+        if token is not None and token != self._reset_token:
+            return False
         self._hits += 1
         if self._hits < self.required_hits:
             return False

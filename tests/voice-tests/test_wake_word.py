@@ -143,6 +143,48 @@ def test_janelas_em_fila_rodam_no_laco_de_escuta() -> None:
     assert chamadas == ["jarvis"]
 
 
+def test_provedor_aceita_palavra_com_acento() -> None:
+    class SttComAcento:
+        def transcribe_from_bytes(
+            self, wav: bytes, sample_rate: int, initial_prompt: str | None = None
+        ) -> str:
+            return "Járvis."
+
+    provider = TranscriptWakeWordProvider(stt=SttComAcento(), wake_words=["jarvis"])
+
+    assert provider.detect([0.0] * 16) == 1.0
+
+
+def test_reset_pending_descarta_janela_em_andamento() -> None:
+    class ProvedorLento:
+        def __init__(self) -> None:
+            self.entrou = threading.Event()
+            self.liberar = threading.Event()
+
+        def detect(self, samples) -> float:  # noqa: ANN001 - contrato do provedor
+            self.entrou.set()
+            self.liberar.wait(2.0)
+            return 0.9
+
+    provedor = ProvedorLento()
+    chamadas: list[str] = []
+    detector = WakeWordDetector(provider=provedor, required_hits=1)
+    detector.set_callback(chamadas.append)
+    detector.start_listening()
+    try:
+        detector.submit([0.0] * 4)
+        assert provedor.entrou.wait(1.0)
+        detector.reset_pending()
+        provedor.liberar.set()
+        import time
+
+        time.sleep(0.1)
+        assert chamadas == []
+    finally:
+        provedor.liberar.set()
+        detector.stop_listening()
+
+
 def test_fala_do_assistente_bloqueia_a_deteccao() -> None:
     detector, chamadas = _detector([0.9, 0.9])
 

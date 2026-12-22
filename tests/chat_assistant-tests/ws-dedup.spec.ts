@@ -68,23 +68,22 @@ test.describe('Chat WebSocket — painel atual', () => {
     });
   });
 
-  test('captura de tela existe e cancelar não abre o editor', async ({ page }) => {
+  test('captura de tela existe e falha do servidor não abre o editor', async ({ page }) => {
     await expect(page.getByRole('button', { name: /CAPTURAR TELA/ })).toBeVisible();
 
-    // Simula o cancelamento no seletor nativo do navegador.
-    await page.evaluate(() => {
-      Object.defineProperty(navigator, 'mediaDevices', {
-        configurable: true,
-        value: {
-          ...(navigator.mediaDevices ?? {}),
-          getDisplayMedia: () => Promise.reject(new DOMException('cancelada', 'AbortError')),
-        },
-      });
-    });
+    await page.route('**/api/vision/capture', (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'capture_failed',
+          message: 'Falha simulada de captura.',
+        }),
+      }),
+    );
     await page.getByRole('button', { name: /CAPTURAR TELA/ }).click();
 
-    // Cancelamento mostra aviso claro e não abre uma janela vazia.
-    await expect(page.getByRole('alert')).toContainText('Captura cancelada');
+    await expect(page.getByRole('alert')).toContainText('Falha simulada de captura.');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByPlaceholder(INPUT)).toBeVisible();
   });

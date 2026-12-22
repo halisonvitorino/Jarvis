@@ -310,7 +310,15 @@ export function playSpeech(
     if (currentAudio === audio) currentAudio = null;
     handlers.onEnded?.();
   };
-  void audio.play();
+  const started = audio.play();
+  if (started && typeof started.then === "function") {
+    started.catch(() => {
+      // Sem permissão de áudio ou falha de reprodução: encerra como se a fala
+      // tivesse terminado, para o fluxo seguinte (ex.: abrir o microfone) seguir.
+      if (currentAudio === audio) currentAudio = null;
+      handlers.onEnded?.();
+    });
+  }
   return true;
 }
 

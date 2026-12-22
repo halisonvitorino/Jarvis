@@ -69,6 +69,25 @@ class CaptureRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
 
 
+class HtmlElementRequest(BaseModel):
+    """Elemento da página (HTML) com posição na imagem capturada."""
+
+    kind: str = Field(default="text", max_length=32)
+    text: str = Field(default="", max_length=500)
+    x: int = Field(ge=0, le=100_000)
+    y: int = Field(ge=0, le=100_000)
+    width: int = Field(ge=0, le=100_000)
+    height: int = Field(ge=0, le=100_000)
+
+
+class ElementsRequest(BaseModel):
+    """Identificação de elementos visuais em uma imagem (item 10)."""
+
+    image: str = Field(min_length=1, max_length=8_000_000)
+    image_mime: str = Field(default="image/png", max_length=64)
+    html_elements: list[HtmlElementRequest] = Field(default_factory=list, max_length=400)
+
+
 class AutomationProcessOpenRequest(BaseModel):
     """Abrir um programa permitido (Fase 5)."""
 

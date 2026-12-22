@@ -218,7 +218,7 @@ escopo daquela rodada.
 
 - [x] Leitura de imagens - Implementado em jarvis/vision/image_reader.py
 - [x] Leitura de documentos - Concluído em 20/12/2026 (item 9 das pendências): `DocumentReader` em `jarvis/vision/document_reader.py` extrai texto de PDF (`pypdf`), DOCX (`python-docx`) e arquivos de texto (TXT, MD, CSV, JSON, LOG, XML) sem gravar em disco; `POST /api/chat` aceita `document` (base64) e `document_name`, limita a 5 MiB e 10.000 caracteres e envia o texto ao modelo; botão 📄 DOCUMENTO na interface
-- [ ] Identificação de elementos visuais
+- [x] Identificação de elementos visuais - Concluído em 21/12/2026 (item 10 das pendências): `ElementDetector` em `jarvis/vision/elements.py` identifica linhas de texto com posição (Tesseract com caixas) e molduras retangulares (botões, campos e painéis, com OpenCV); `POST /api/vision/elements` recebe a imagem em base64 e devolve `{width, height, count, elements}`; botão 🔎 ELEMENTOS na interface analisa a captura pendente e mostra a lista; testes em `tests/test_vision_elements.py`
 - [ ] Interpretação de telas
 
 ## Navegação
