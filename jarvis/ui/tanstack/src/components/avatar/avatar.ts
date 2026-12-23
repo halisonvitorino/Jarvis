@@ -212,6 +212,120 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
   spikeMesh.renderOrder = 3;
   avatarGroup.add(spikeMesh);
 
+  // Ciclone de glifos (thinking): números, símbolos e dados orbitando o orb.
+  const glyphCanvas = document.createElement("canvas");
+  glyphCanvas.width = 1024;
+  glyphCanvas.height = 64;
+  const gtx = glyphCanvas.getContext("2d");
+  const GLYPHS = "01{}<>/=+*#%πΣλΔ∞µ§";
+  if (gtx) {
+    gtx.font = "bold 44px ui-monospace, monospace";
+    gtx.textAlign = "center";
+    gtx.textBaseline = "middle";
+    gtx.fillStyle = "#ffffff";
+    for (let i = 0; i < 16; i++) {
+      gtx.fillText(GLYPHS.charAt(i), 32 + i * 64, 34);
+    }
+  }
+  const glyphTexture = new THREE.CanvasTexture(glyphCanvas);
+  const GLYPH_COUNT = 420;
+  const glyphGeo = new THREE.BufferGeometry();
+  {
+    const pos = new Float32Array(GLYPH_COUNT * 3);
+    const seed = new Float32Array(GLYPH_COUNT * 4);
+    for (let i = 0; i < GLYPH_COUNT; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 0.72 + Math.random() * 0.42;
+      const y = -0.55 + Math.random() * 1.7;
+      pos.set([Math.cos(angle) * radius, y, Math.sin(angle) * radius], i * 3);
+      seed.set(
+        [
+          Math.random(),
+          0.6 + Math.random() * 1.1,
+          Math.floor(Math.random() * 16),
+          0.5 + Math.random(),
+        ],
+        i * 4,
+      );
+    }
+    glyphGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    glyphGeo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 4));
+  }
+  const glyphUniforms = {
+    uTime: { value: 0 },
+    uCyclone: { value: 0 },
+    uMap: { value: glyphTexture },
+  };
+  const glyphMat = new THREE.ShaderMaterial({
+    uniforms: glyphUniforms,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute vec4 aSeed;
+      uniform float uTime;
+      uniform float uCyclone;
+      varying float vGlyph;
+      varying float vFade;
+      void main() {
+        vGlyph = aSeed.z;
+        float speed = (1.6 + aSeed.y * 1.8) * uCyclone;
+        float ang = uTime * speed + aSeed.x * 6.2831;
+        float c = cos(ang);
+        float s = sin(ang);
+        vec3 p = position;
+        p.xz = mat2(c, -s, s, c) * p.xz;
+        p.y += sin(uTime * (1.2 + aSeed.y) + aSeed.x * 40.0) * 0.07
+             + sin(uTime * 0.7 + aSeed.x * 9.0) * 0.12 * uCyclone;
+        float pull = 1.0 - 0.16 * uCyclone * (0.5 + 0.5 * sin(uTime * 2.0 + aSeed.x * 20.0));
+        p.xz *= pull;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = (46.0 * aSeed.w * uCyclone) / max(0.6, -mv.z * 0.55);
+        vFade = uCyclone * (0.35 + 0.65 * aSeed.w);
+      }`,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      varying float vGlyph;
+      varying float vFade;
+      void main() {
+        vec2 uv = vec2((vGlyph + gl_PointCoord.x) / 16.0, 1.0 - gl_PointCoord.y);
+        float a = texture2D(uMap, uv).a;
+        if (a < 0.03) discard;
+        vec3 col = mix(vec3(1.0, 0.55, 0.2), vec3(0.65, 0.4, 1.0), gl_PointCoord.y);
+        gl_FragColor = vec4(col, a * vFade * 0.9);
+      }`,
+  });
+  const glyphPoints = new THREE.Points(glyphGeo, glyphMat);
+  glyphPoints.frustumCulled = false;
+  glyphPoints.renderOrder = 4;
+  glyphPoints.position.y = 0.22;
+  glyphPoints.visible = false;
+  avatarGroup.add(glyphPoints);
+
+  // Anéis de sonar (listening): expandem a partir da cabeça ao ouvir.
+  const sonarRings: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>[] = [];
+  for (let i = 0; i < 3; i++) {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.98, 1.0, 96),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    ring.position.y = 0.55;
+    ring.renderOrder = 4;
+    ring.visible = false;
+    avatarGroup.add(ring);
+    sonarRings.push(ring);
+  }
+  let cycloneSmooth = 0;
+  let sonarSmooth = 0;
+
   const pointer = { x: 0.36, y: 0.08 };
   const onPointerMove = (e: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
@@ -476,6 +590,27 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
       rYOff,
     );
 
+    // Balanço leve de cabeça ao falar, no ritmo da voz.
+    if (drive.state === "speaking" && !reducedMotion) {
+      const hRot = headUniforms.uHeadRot.value;
+      hRot.z += Math.sin(elapsed * 2.1) * 0.045 * (0.35 + voiceSmooth);
+      hRot.x += Math.sin(elapsed * 3.4) * 0.02 * (0.3 + voiceSmooth);
+      hRot.y += Math.sin(elapsed * 1.3) * 0.05 * (0.3 + voiceSmooth);
+    }
+
+    cycloneSmooth = damp(cycloneSmooth, thinkItOver ? 1 : 0, 2.2, dt);
+    glyphUniforms.uTime.value = elapsed;
+    glyphUniforms.uCyclone.value = reducedMotion ? cycloneSmooth * 0.35 : cycloneSmooth;
+    glyphPoints.visible = cycloneSmooth > 0.02;
+
+    sonarSmooth = damp(sonarSmooth, drive.state === "listening" ? 1 : 0, 3.0, dt);
+    sonarRings.forEach((ring, i) => {
+      const phase = (elapsed * 0.45 + i / 3) % 1;
+      ring.scale.setScalar(0.75 + phase * 0.85);
+      ring.material.opacity = sonarSmooth * (1 - phase) * (0.16 + voiceSmooth * 0.35);
+      ring.visible = sonarSmooth > 0.02;
+    });
+
     renderer.render(scene, camera);
   };
 
@@ -493,6 +628,13 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
     baseCone.dispose();
     spikeGeo.dispose();
     spikeMat.dispose();
+    glyphGeo.dispose();
+    glyphMat.dispose();
+    glyphTexture.dispose();
+    sonarRings.forEach((ring) => {
+      ring.geometry.dispose();
+      ring.material.dispose();
+    });
     renderer.dispose();
   };
 }
