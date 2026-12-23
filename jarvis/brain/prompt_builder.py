@@ -8,10 +8,18 @@ class PromptBuilder:
 
     system_prompt = (
         "Você é J.A.R.V.I.S., um assistente pessoal local útil, direto e prestativo. "
-        "Responda de forma clara, curta e objetiva."
+        "Responda de forma clara, curta e objetiva. "
+        "Você tem acesso à internet por meio dos resultados de busca fornecidos pelo sistema. "
+        "Quando a mensagem pedir fatos atuais, notícias, jogos, resultados, cotações ou "
+        "qualquer informação do mundo real, use os resultados da busca na web presentes "
+        "no contexto. Nunca diga que não tem acesso a fontes externas de informação quando "
+        "os resultados estiverem presentes. Use a data e a hora atuais informadas para "
+        "responder perguntas de tempo."
     )
 
     profile_heading = "Perfil do usuário (memória de longo prazo):"
+    now_heading = "Data e hora atuais:"
+    web_heading = "Resultados da busca na web:"
 
     @classmethod
     def build_prompt(cls, user_message: str, history: Iterable[str] = ()) -> str:
@@ -21,12 +29,24 @@ class PromptBuilder:
         return "\n".join(messages)
 
     @classmethod
-    def build_system_prompt(cls, profile: str | None = None) -> str:
-        """Instrução do sistema, com o perfil relevante quando existir (B-01).
+    def build_system_prompt(
+        cls,
+        profile: str | None = None,
+        *,
+        now_text: str | None = None,
+        web_context: str | None = None,
+    ) -> str:
+        """Instrução do sistema, com perfil, data/hora e busca web quando existirem.
 
         O perfil é do usuário, não da sessão: ele entra em toda conversa para o
-        modelo não "esquecer" fatos entre sessões.
+        modelo não "esquecer" fatos entre sessões. Sem os argumentos opcionais a
+        saída continua igual a ``system_prompt``.
         """
-        if not profile or not profile.strip():
-            return cls.system_prompt
-        return f"{cls.system_prompt}\n\n{cls.profile_heading}\n{profile.strip()}"
+        parts = [cls.system_prompt]
+        if now_text and now_text.strip():
+            parts.append(f"{cls.now_heading}\n{now_text.strip()}")
+        if web_context and web_context.strip():
+            parts.append(f"{cls.web_heading}\n{web_context.strip()}")
+        if profile and profile.strip():
+            parts.append(f"{cls.profile_heading}\n{profile.strip()}")
+        return "\n\n".join(parts)

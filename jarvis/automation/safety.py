@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +61,38 @@ class ProgramNotAllowed(AutomationError):
     """O programa não está na lista permitida ou traz um caminho."""
 
     code = "program_not_allowed"
+
+
+#: Apelidos das pastas do usuário. "" é a pasta pessoal.
+FOLDER_ALIASES = {
+    "downloads": "Downloads",
+    "download": "Downloads",
+    "arquivos baixados": "Downloads",
+    "documentos": "Documents",
+    "documento": "Documents",
+    "meus documentos": "Documents",
+    "area de trabalho": "Desktop",
+    "desktop": "Desktop",
+    "imagens": "Pictures",
+    "imagem": "Pictures",
+    "fotos": "Pictures",
+    "musica": "Music",
+    "musicas": "Music",
+    "videos": "Videos",
+    "video": "Videos",
+    "pasta pessoal": "",
+    "pessoal": "",
+    "home": "",
+    "usuario": "",
+    "perfil": "",
+}
+
+
+def _fold(text: str) -> str:
+    """Minúsculas, sem acentos e com espaço simples."""
+    decomposed = unicodedata.normalize("NFKD", text.strip().lower())
+    plain = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return re.sub(r"\s+", " ", plain).strip()
 
 
 #: Apelidos em português (e nomes comuns) para o executável da lista.
@@ -155,6 +188,52 @@ class SafetyPolicy:
         raise PathNotAllowed(
             "O caminho está fora das pastas permitidas: "
             + ", ".join(str(item) for item in bases)
+        )
+
+    def resolve_folder(self, value: str | Path) -> Path:
+        """Resolve uma pasta existente para abrir no explorador.
+
+        Aceita os apelidos das pastas do usuário (downloads, documentos, ...),
+        caminhos dentro das pastas permitidas e caminhos dentro da pasta do
+        usuário. Texto vazio abre a pasta do usuário.
+
+        Raises:
+            PathNotAllowed: A pasta não existe ou está fora do permitido.
+        """
+        home = Path.home().resolve()
+        text = str(value).strip().strip('"\'')
+        if text.lower().startswith("pasta "):
+            text = text[6:].strip()
+        filtered = _fold(text)
+        if not filtered or filtered in {".", "pasta", "pasta pessoal"}:
+            return home
+        alias = FOLDER_ALIASES.get(filtered)
+        raw = Path(text).expanduser()
+        candidates: list[Path] = []
+        if alias is not None:
+            candidates.append(home / alias if alias else home)
+        if raw.is_absolute():
+            candidates.append(raw)
+        else:
+            candidates.append(home / raw)
+            for base in self.allowed_dirs():
+                candidates.append(base / raw)
+                candidates.append(base.parent / raw)
+            candidates.append(PROJECT_ROOT / raw)
+        bases = [*self.allowed_dirs(), home]
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except (OSError, ValueError):
+                continue
+            if not resolved.is_dir():
+                continue
+            if resolved == home or any(
+                resolved == base or base in resolved.parents for base in bases
+            ):
+                return resolved
+        raise PathNotAllowed(
+            "A pasta não existe ou está fora das pastas permitidas: " + text
         )
 
     def ensure_program(self, program: str) -> str:

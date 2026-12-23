@@ -259,7 +259,8 @@ class VectorStore:
     # ------------------------------------------------------------------
     @staticmethod
     def _build_where(
-        session_id: Optional[str], user_id: Optional[str]
+        session_id: Optional[str],
+        user_id: Optional[str],
     ) -> Optional[dict]:
         """Monta o filtro de metadados aceito pelo ChromaDB."""
         conditions: list[dict] = []

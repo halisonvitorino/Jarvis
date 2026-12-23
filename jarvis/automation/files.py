@@ -7,8 +7,11 @@ confirmação.
 
 from __future__ import annotations
 
+import os
 import shutil
-from typing import Any
+import subprocess
+import sys
+from typing import Any, Callable
 
 from jarvis.automation.safety import SafetyPolicy
 
@@ -83,6 +86,36 @@ def delete_path(
         target.unlink()
     policy.log("files.delete", str(target), level="WARNING")
     return {"action": "delete", "path": str(target)}
+
+
+def open_folder(
+    path: str,
+    policy: SafetyPolicy,
+    *,
+    opener: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Abre uma pasta no explorador do sistema.
+
+    Raises:
+        PathNotAllowed: Pasta fora dos locais permitidos.
+        NotADirectoryError: O caminho não é uma pasta.
+    """
+    policy.ensure_enabled()
+    target = policy.resolve_folder(path)
+    if not target.is_dir():
+        raise NotADirectoryError(f"O caminho não é uma pasta: {target.name}")
+    try:
+        if opener is not None:
+            opener(str(target))
+        elif os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        else:
+            command = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen([command, str(target)])
+    except OSError as exc:
+        raise OSError(f"Não foi possível abrir a pasta: {target.name}") from exc
+    policy.log("files.open_folder", str(target))
+    return {"action": "open_folder", "path": str(target)}
 
 
 def list_directory(path: str, policy: SafetyPolicy) -> dict[str, Any]:

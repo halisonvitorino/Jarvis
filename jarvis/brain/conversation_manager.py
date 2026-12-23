@@ -15,6 +15,7 @@ from typing import Any
 
 from jarvis.brain.model_router import ModelRouter
 from jarvis.brain.prompt_builder import PromptBuilder
+from jarvis.brain.realtime import datetime_reply, is_datetime_question, now_context
 from jarvis.brain.session_manager import ChatMessage, ChatSession, SessionManager
 from jarvis.core.config import get_settings
 from jarvis.core.logger import get_logger
@@ -30,6 +31,12 @@ from jarvis.integrations.provider_registry import (
     ProviderSpec,
     build_default_registry,
 )
+from jarvis.integrations.web_search import (
+    WebSearch,
+    extract_search_query,
+    format_web_context,
+    needs_web_search,
+)
 from jarvis.memory import MemoryManager
 from jarvis.memory.memory_manager import PROFILE_KEY
 
@@ -40,6 +47,9 @@ MAX_COMPLETED_REQUESTS = 1000
 MAX_SESSION_LOCKS = 512
 #: Rótulo do provedor usado quando a resposta veio de um comando de automação.
 AUTOMATION_PROVIDER = "automation"
+#: Rótulo do provedor usado em respostas locais (hora/data).
+LOCAL_PROVIDER = "local"
+LOCAL_MODEL = "relogio"
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -131,6 +141,8 @@ class ConversationManager:
     #: Interpretador de comandos de automação (Fase 5). Opcional: sem ele o
     #: chat só conversa.
     command_handler: Any | None = None
+    #: Busca na web (Fase 6). Opcional: os testes injetam um dublê.
+    web_search: Any | None = None
     model_router: ModelRouter = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
@@ -188,6 +200,13 @@ class ConversationManager:
             if name not in order:
                 order.append(name)
         self.model_router.set_providers(order)
+
+        if self.web_search is None and getattr(settings, "web_search_enabled", True):
+            self.web_search = WebSearch(
+                base_url=settings.web_search_base_url,
+                timeout=settings.web_search_timeout_seconds,
+                max_results=settings.web_search_max_results,
+            )
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         return self.session_manager.create_session(title)
@@ -416,9 +435,12 @@ class ConversationManager:
         relevant_memories = self._semantic_memories(message, history)
         if relevant_memories:
             history.append("memórias relevantes: " + " | ".join(relevant_memories))
+        web_context = self._web_search_context(message)
         prompt = self.prompt_builder.build_prompt(message, history)
         system_prompt = self.prompt_builder.build_system_prompt(
-            profile=self._profile_context()
+            profile=self._profile_context(),
+            now_text=now_context(),
+            web_context=web_context,
         )
         return prompt, system_prompt
 
@@ -490,6 +512,8 @@ class ConversationManager:
 
         if used_provider == AUTOMATION_PROVIDER:
             model = AUTOMATION_PROVIDER
+        elif used_provider == LOCAL_PROVIDER:
+            model = LOCAL_MODEL
         else:
             model = used_model or self.model_router.resolve_model(used_provider)
         self._remember_session_llm(session_key, used_provider, model)
@@ -524,6 +548,32 @@ class ConversationManager:
             )
         return dict(previous_result)
 
+    @staticmethod
+    def _local_reply(message: str) -> str | None:
+        """Resposta direta para perguntas de hora ou data atuais."""
+        if is_datetime_question(message):
+            return datetime_reply()
+        return None
+
+    def _web_search_context(self, message: str) -> str:
+        """Resultados da busca na web para perguntas que precisam de dados atuais.
+
+        Falha de rede ou de busca nunca derruba o turno: o contexto informa que
+        a busca não retornou resultados e o modelo continua a conversa.
+        """
+        if self.web_search is None or not needs_web_search(message):
+            return ""
+        query = extract_search_query(message)
+        results: list[Any] = []
+        try:
+            results = list(self.web_search.search(query) or [])
+        except Exception as exc:  # noqa: BLE001 - rede é melhor esforço
+            logger.warning(
+                "Busca na web falhou (%s); seguindo sem resultados.",
+                type(exc).__name__,
+            )
+        return format_web_context(query, results, now_context())
+
     def _automation_reply(self, session_key: str, message: str) -> str | None:
         """Resposta de um comando de automação, ou ``None`` para o provedor.
 
@@ -556,6 +606,17 @@ class ConversationManager:
             cached_result = self._cached_turn(request_key, message)
             if cached_result is not None:
                 return cached_result
+
+            local_reply = self._local_reply(message)
+            if local_reply is not None:
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    message,
+                    local_reply,
+                    LOCAL_PROVIDER,
+                    request_key,
+                )
 
             command_reply = self._automation_reply(session_key, message)
             if command_reply is not None:
@@ -717,6 +778,22 @@ class ConversationManager:
             if cached_result is not None:
                 yield {"type": "delta", "text": cached_result.get("response", "")}
                 yield {"type": "done", "result": cached_result}
+                return
+
+            local_reply = self._local_reply(message)
+            if local_reply is not None:
+                yield {"type": "delta", "text": local_reply}
+                yield {
+                    "type": "done",
+                    "result": self._finalize_turn(
+                        session_id,
+                        session_key,
+                        message,
+                        local_reply,
+                        LOCAL_PROVIDER,
+                        request_key,
+                    ),
+                }
                 return
 
             command_reply = self._automation_reply(session_key, message)

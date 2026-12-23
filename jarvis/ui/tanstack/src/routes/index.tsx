@@ -23,7 +23,6 @@ import {
   type VoiceWindowLike,
 } from "@/lib/voice";
 import { captureMonitorFrame } from "@/lib/screen-capture";
-import { collectHtmlElements } from "@/lib/html-elements";
 import {
   ScreenCaptureEditor,
   type NewCaptureResult,
@@ -34,11 +33,6 @@ import {
   formatDocumentSize,
   validateDocument,
 } from "@/lib/document-upload";
-import {
-  elementBoxLabel,
-  elementKindLabel,
-  type VisualElement,
-} from "@/lib/vision-elements";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -128,7 +122,6 @@ function Index() {
   const data = useRef<OrbInput>({ rms: 0, bands: [], state: "idle" });
   const wsRef = useRef<WebSocket | null>(null);
   const [state, setState] = useState("idle");
-  const [caption, setCaption] = useState("");
   const [conn, setConn] = useState<Conn>("connecting");
   const [voice, setVoice] = useState<(typeof VOICES)[number]["id"]>("medio");
   const [convs, setConvs] = useState<Conv[]>([]);
@@ -159,13 +152,6 @@ function Index() {
     size: number;
   } | null>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
-  // Item 10: elementos visuais identificados na captura pendente.
-  const [elements, setElements] = useState<{
-    width: number;
-    height: number;
-    items: VisualElement[];
-  } | null>(null);
-  const [elementsBusy, setElementsBusy] = useState(false);
   // D-02: Wake Word controlada pela interface, não só pela configuração.
   const [wake, setWake] = useState<"off" | "on" | "unavailable">("off");
   const [serverWake, setServerWake] = useState(false);
@@ -368,7 +354,6 @@ function Index() {
               data.current.pitch = m.pitch;
             else delete data.current.pitch;
           } else if (m.type === "caption") {
-            setCaption(m.text ?? "");
             if (m.final !== false) {
               addMsg("jarvis", m.text ?? "");
               say(m.text ?? "");
@@ -539,7 +524,6 @@ function Index() {
     stopSpeech();
     ackRef.current = true;
     setAck(true);
-    setCaption(WAKE_REPLY);
     addMsg("jarvis", WAKE_REPLY);
     // Se a fala falhar ou não terminar, o microfone abre mesmo assim.
     if (wakeTimerRef.current !== null) clearTimeout(wakeTimerRef.current);
@@ -567,7 +551,6 @@ function Index() {
       } else {
         if (d.state === "speaking") {
           setSt("idle");
-          setCaption("");
         }
         d.rms = 0;
         d.bands = [];
@@ -652,7 +635,6 @@ function Index() {
   }
 
   const speak = (p = PHRASES[Math.floor(Math.random() * PHRASES.length)] ?? "") => {
-    setCaption(p);
     setSt("speaking");
     addMsg("jarvis", p);
     say(p);
@@ -674,7 +656,6 @@ function Index() {
         setError(result.message);
         return;
       }
-      setElements(null);
       setEditor({
         id: Date.now(),
         image: result.image,
@@ -719,46 +700,6 @@ function Index() {
     }
   }
 
-  /** Identifica textos e molduras na captura pendente (item 10). */
-  async function identifyElements() {
-    if (elementsBusy) return;
-    if (!shot) {
-      setError("Capture a tela primeiro para identificar elementos.");
-      return;
-    }
-    setElementsBusy(true);
-    setError("");
-    try {
-      const htmlElements = collectHtmlElements(
-        document as unknown as { querySelectorAll: (s: string) => ArrayLike<never> },
-        window as unknown as { screenX?: number; screenY?: number; screen?: { width?: number } },
-        shot.width,
-        shot.height,
-      );
-      const res = await apiPost<{
-        width: number;
-        height: number;
-        elements: VisualElement[];
-      }>("/api/vision/elements", {
-        image: shot.image,
-        image_mime: "image/png",
-        html_elements: htmlElements,
-      });
-      setElements({ width: res.width, height: res.height, items: res.elements });
-      setCaptureNotice(
-        `${res.elements.length} elemento(s) visual(is) identificado(s).`,
-      );
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Não foi possível identificar elementos visuais.",
-      );
-    } finally {
-      setElementsBusy(false);
-    }
-  }
-
   /** Conclui o editor: a imagem final fica pendente para o próximo turno do chat. */
   function finishEditor(result: { image: string; width: number; height: number }) {
     const base64 = result.image.includes(",")
@@ -770,7 +711,6 @@ function Index() {
       width: result.width,
       height: result.height,
     });
-    setElements(null);
     setEditor(null);
     setError("");
     setCaptureNotice("Captura concluída. A imagem final está pronta para análise.");
@@ -852,9 +792,7 @@ function Index() {
         const res = await apiPost<{ response: string }>("/api/chat", body);
         setShot(null);
         setDoc(null);
-        setElements(null);
         addMsg("jarvis", res.response);
-        setCaption(res.response);
         say(res.response);
       } catch (e) {
         setError(
@@ -1178,53 +1116,10 @@ function Index() {
             <p className="text-xs uppercase tracking-[0.4em] text-primary">
               {LABEL[state] ?? state}
             </p>
-            <p className="mx-auto mt-2 min-h-7 max-w-xl px-4 font-sans text-lg font-light">
-              {caption}
-            </p>
           </div>
         </div>
 
         <div className="z-10 space-y-2 border-t border-border bg-card/40 p-4 backdrop-blur-md">
-          {elements && (
-            <div
-              role="region"
-              aria-label="Elementos visuais identificados"
-              className="rounded-md border border-border bg-background/60 p-2 text-[11px]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-primary">
-                  🔎 {elements.items.length} elemento(s) · {elements.width}×
-                  {elements.height}
-                </span>
-                <button
-                  onClick={() => setElements(null)}
-                  aria-label="Fechar elementos visuais"
-                  className="rounded border border-border px-2 py-0.5 hover:bg-secondary"
-                >
-                  ×
-                </button>
-              </div>
-              <ul className="mt-1 max-h-32 space-y-0.5 overflow-auto">
-                {elements.items.slice(0, 40).map((el, index) => (
-                  <li key={`${el.kind}-${index}`} className="truncate">
-                    <span className="text-primary">
-                      {elementKindLabel(el.kind)}
-                    </span>
-                    {el.text && <span> {el.text}</span>}
-                    <span className="text-muted-foreground">
-                      {" "}
-                      · {elementBoxLabel(el)}
-                    </span>
-                  </li>
-                ))}
-                {elements.items.length > 40 && (
-                  <li className="text-muted-foreground">
-                    … e mais {elements.items.length - 40}
-                  </li>
-                )}
-              </ul>
-            </div>
-          )}
           {(shot || doc || captureNotice) && (
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               {doc && (
@@ -1250,10 +1145,7 @@ function Index() {
                   />
                   <span className="text-primary">Imagem pronta · {shot.label}</span>
                   <button
-                    onClick={() => {
-                      setShot(null);
-                      setElements(null);
-                    }}
+                    onClick={() => setShot(null)}
                     aria-label="Descartar captura de tela"
                     className="rounded border border-border px-2 py-0.5 hover:bg-secondary"
                   >
@@ -1325,7 +1217,6 @@ function Index() {
                     key={s}
                     onClick={() => {
                       setSt(s);
-                      setCaption("");
                     }}
                     className={`rounded-md px-3 py-1.5 ${state === s ? "bg-secondary" : "hover:bg-secondary"}`}
                   >
@@ -1349,13 +1240,6 @@ function Index() {
                   className="rounded-md border border-primary/60 bg-primary/10 px-3 py-1.5 text-primary hover:bg-primary/20 disabled:opacity-50"
                 >
                   {shotBusy ? "CAPTURANDO…" : "📷 CAPTURAR TELA"}
-                </button>
-                <button
-                  onClick={() => void identifyElements()}
-                  disabled={elementsBusy}
-                  className="rounded-md border border-border px-3 py-1.5 hover:bg-secondary disabled:opacity-50"
-                >
-                  {elementsBusy ? "ANALISANDO…" : "🔎 ELEMENTOS"}
                 </button>
                 <button
                   onClick={() => docInputRef.current?.click()}

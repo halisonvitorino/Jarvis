@@ -26,7 +26,6 @@ from jarvis.integrations.ai_client import (
 from jarvis.ui.schemas import (
     CaptureRequest,
     ChatRequest,
-    ElementsRequest,
     SessionCreateRequest,
     SpeakRequest,
     WakeWordRequest,
@@ -37,8 +36,6 @@ from jarvis.vision.document_reader import (
     DocumentReader,
     MAX_DOCUMENT_BYTES,
 )
-from jarvis.vision.elements import ElementDetectionError, ElementDetector
-from jarvis.vision.ocr import OCRProcessingError
 from jarvis.vision.screenshot import (
     InvalidMonitorError,
     ScreenCapture,
@@ -64,7 +61,6 @@ def build_http_router(
     settings: Settings | None = None,
     capture: ScreenCapture | None = None,
     get_wake_word: Callable[[], Any] | None = None,
-    elements: ElementDetector | None = None,
 ) -> APIRouter:
     router = APIRouter()
     current_settings = (
@@ -74,7 +70,6 @@ def build_http_router(
     )
     screen_capture = capture or ScreenCapture()
     document_reader = DocumentReader()
-    element_detector = elements or ElementDetector()
     last_capture: dict[str, float] = {}
     wake_word_provider = get_wake_word or (lambda: None)
 
@@ -130,6 +125,7 @@ def build_http_router(
             if document.truncated:
                 block += "\n[documento truncado]"
             message = f"{payload.message}\n\n{block}"
+    
 
         try:
             if image_bytes is not None:
@@ -310,41 +306,6 @@ def build_http_router(
             content=content,
             headers={"Cache-Control": "no-store"},
         )
-
-    @router.post("/api/vision/elements")
-    def identify_elements(payload: ElementsRequest) -> dict[str, Any]:
-        """Identifica textos e molduras de uma imagem (item 10)."""
-        image_bytes = _decode_image(payload.image, payload.image_mime)
-        html_elements = [item.model_dump() for item in payload.html_elements]
-        try:
-            detection = element_detector.detect(image_bytes, html_elements)
-        except ElementDetectionError as exc:
-            raise HTTPException(
-                status_code=422, detail=f"imagem_invalida: {exc}"
-            ) from exc
-        except OCRProcessingError as exc:
-            return JSONResponse(
-                status_code=503,
-                content={"error": "elements_unavailable", "message": str(exc)},
-            )
-        found = [
-            {
-                "kind": item.kind,
-                "text": item.text,
-                "x": item.x,
-                "y": item.y,
-                "width": item.width,
-                "height": item.height,
-                "confidence": item.confidence,
-            }
-            for item in detection.elements
-        ]
-        return {
-            "width": detection.width,
-            "height": detection.height,
-            "count": len(found),
-            "elements": found,
-        }
 
     @router.get("/api/llm/status")
     def llm_status(session_id: str | None = None) -> dict[str, Any]:

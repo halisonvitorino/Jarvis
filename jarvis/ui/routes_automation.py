@@ -103,6 +103,8 @@ def _file_action(payload: AutomationFileRequest, policy: SafetyPolicy) -> Any:
         return files.delete_path(payload.path, policy, confirm=payload.confirm)
     if payload.action == "list":
         return files.list_directory(payload.path, policy)
+    if payload.action == "open_folder":
+        return files.open_folder(payload.path, policy)
     raise ValueError(f"Ação de arquivo desconhecida: {payload.action}")
 
 

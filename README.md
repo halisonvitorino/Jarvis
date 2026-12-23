@@ -134,17 +134,32 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_AUTOMATION_INPUT_ENABLED`        | `false`                                                       | Liga mouse, teclado e atalhos                                       |
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |
 | `JARVIS_AUTOMATION_ALLOWED_DIRS`         | `data/automation`                                             | Pastas permitidas, separadas por vírgula                            |
-| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint`                                        | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
+| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint,explorer`                               | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
+| `JARVIS_WEB_SEARCH_ENABLED`              | `true`                                                        | Liga a busca na web do chat                                         |
+| `JARVIS_WEB_SEARCH_BASE_URL`             | `https://lite.duckduckgo.com/lite/`                           | Endpoint da busca HTML (sem chave)                                  |
+| `JARVIS_WEB_SEARCH_TIMEOUT_SECONDS`      | `10`                                                          | Prazo da busca na web, em segundos                                  |
+| `JARVIS_WEB_SEARCH_MAX_RESULTS`          | `5`                                                           | Resultados usados por busca                                         |
 | `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES`   | `10485760`                                                    | Limite de cada download                                             |
 
 ## Controle do computador
 
-As rotas `/api/automation` abrem programas, manipulam arquivos, usam mouse e
-teclado, controlam janelas e abrem sites. A automação fica desligada por
-padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true`. Mouse e teclado exigem
+As rotas `/api/automation` abrem programas, pastas, manipulam arquivos, usam mouse e
+teclado, controlam janelas, abrem sites e baixam arquivos. A automação fica
+desligada por padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true`. No chat,
+`abra o bloco de notas`, `abra a calculadora`, `abra a pasta downloads` e
+`abra a pasta <nome>` usam a mesma política. Mouse e teclado exigem
 também `JARVIS_AUTOMATION_INPUT_ENABLED=true`. O plano e a política de
 segurança estão em [docs/PHASE_5_PLAN.md](docs/PHASE_5_PLAN.md). O pacote
 opcional `pyautogui` vem no extra `automation`.
+
+## Busca na web e data/hora
+
+Perguntas de hora e data são respondidas pelo relógio local sem chamar o
+modelo, e o prompt do sistema recebe a data e a hora atuais em toda conversa.
+Pedidos explícitos (`pesquise ...`, `busque na internet ...`) e assuntos atuais
+(jogos, notícias, cotações, previsão do tempo) disparam uma busca no DuckDuckGo
+HTML, sem chave de API, e os resultados entram no contexto do modelo. Falha de
+rede não derruba o turno. Desligue com `JARVIS_WEB_SEARCH_ENABLED=false`.
 
 ## Voz e visão
 
@@ -159,9 +174,7 @@ texto), copiar, baixar PNG ou concluir; a imagem final fica pendente e é
 enviada no próximo turno de `/api/chat`. O botão **📄 DOCUMENTO** anexa PDF,
 DOCX ou texto (TXT, MD, CSV, JSON, LOG, XML) de até 5 MiB ao próximo turno;
 o servidor extrai até 10.000 caracteres e envia o texto ao modelo, sem gravar
-o arquivo em disco. O botão **🔎 ELEMENTOS** analisa a captura pendente:
-os elementos visíveis do HTML da página (botões, links, campos e títulos) são
-enviados com posição e têm prioridade; OCR e OpenCV completam o restante.
+o arquivo em disco.
 O rodapé da barra lateral mostra o provedor e o modelo de IA ativos na sessão
 (`GET /api/llm/status`).
 A

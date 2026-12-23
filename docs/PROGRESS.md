@@ -229,12 +229,9 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 - Leitura de documentos - Concluída em 20/12/2026 (item 9 das pendências): `DocumentReader` em `jarvis/vision/document_reader.py` lê PDF (`pypdf`), DOCX (`python-docx` com parágrafos e tabelas) e texto (TXT, MD, CSV, JSON, LOG, XML, com fallback cp1252); `/api/chat` aceita `document` em base64 e `document_name`, extrai o texto, limita a 5 MiB e 10.000 caracteres e o envia ao modelo; botão 📄 DOCUMENTO na interface; testes em `tests/test_vision_documents.py`
 
-- Identificação de elementos visuais - Concluída em 21/12/2026 (item 10 das pendências): `ElementDetector` em `jarvis/vision/elements.py` identifica linhas de texto com posição (`TesseractProcessor.extract_lines_with_boxes`) e molduras retangulares (botões, campos e painéis, com OpenCV); o texto dentro de uma moldura fica no elemento `box`; `POST /api/vision/elements` recebe a imagem em base64 e devolve `{width, height, count, elements}`; botão 🔎 ELEMENTOS na interface analisa a captura pendente e mostra a lista; testes em `tests/test_vision_elements.py`
-
 ### Pendente
 
-- Interpretação de telas
-- Integração com Memory System para busca visual
+- Nenhuma pendência da Fase 4 em aberto
 
 ### Pending from Phase 3
 

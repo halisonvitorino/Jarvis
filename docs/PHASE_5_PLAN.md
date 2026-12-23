@@ -124,7 +124,6 @@ e log de cada ação.
 - [x] Cada ação grava evento em `system_events` e no log.
 - [x] A suíte existente continua verde.
 - [x] O servidor encerra com `should_exit` em teste automático.
-- [ ] Preencher formulários no navegador (incremento futuro).
 - [ ] Teste manual em sessão gráfica real do Windows.
 
 ## Ordem de implementação

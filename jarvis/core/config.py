@@ -135,6 +135,12 @@ class Settings(BaseSettings):
     tts_max_characters: int = Field(default=2000, gt=0)
     capture_enabled: bool = Field(default=True)
 
+    # Busca na web (Fase 6): sem chave de API, usa o HTML do DuckDuckGo.
+    web_search_enabled: bool = Field(default=True)
+    web_search_base_url: str = Field(default="https://lite.duckduckgo.com/lite/")
+    web_search_timeout_seconds: float = Field(default=10.0, gt=0)
+    web_search_max_results: int = Field(default=5, ge=1, le=10)
+
     # Wake Word (D-021). O detector existe sempre; a escuta começa desligada.
     wake_word_enabled: bool = Field(default=False)
     wake_word_phrase: str = Field(default="jarvis")
@@ -149,7 +155,7 @@ class Settings(BaseSettings):
         default_factory=lambda: [Path("data/automation")]
     )
     automation_allowed_programs: list[str] = Field(
-        default_factory=lambda: ["notepad", "calc", "mspaint"]
+        default_factory=lambda: ["notepad", "calc", "mspaint", "explorer"]
     )
     automation_max_download_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 

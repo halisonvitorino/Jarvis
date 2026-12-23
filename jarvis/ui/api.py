@@ -39,7 +39,6 @@ from jarvis.ui.middlewares import (
 from jarvis.ui.routes_automation import build_automation_router
 from jarvis.ui.routes_http import STATIC_DIR, build_http_router
 from jarvis.ui.routes_ws import build_ws_router
-from jarvis.vision.elements import ElementDetector
 from jarvis.vision.screenshot import ScreenCapture
 from jarvis.voice.stt import SpeechToText
 from jarvis.voice.tts import TextToSpeech
@@ -121,7 +120,6 @@ def create_app(
     stt: SpeechToText | None = None,
     settings: Settings | None = None,
     capture: ScreenCapture | None = None,
-    elements: ElementDetector | None = None,
 ) -> FastAPI:
     """Cria a aplicação FastAPI.
 
@@ -207,7 +205,6 @@ def create_app(
             settings=resolved,
             capture=capture,
             get_wake_word=lambda: getattr(app.state, "wake_word", None),
-            elements=elements,
         )
     )
     app.include_router(build_automation_router(resolved))

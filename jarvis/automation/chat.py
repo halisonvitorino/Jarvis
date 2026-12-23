@@ -44,6 +44,10 @@ _LIST_PROCESSES = re.compile(
 _LIST_WINDOWS = re.compile(
     r"^(?:liste|listar|mostre|mostrar|veja)\s+(?:as\s+)?janelas$"
 )
+_OPEN_FOLDER = re.compile(
+    r"^(?:abra|abrir|abre|mostre|mostrar|exiba|exibir)\s+"
+    r"(?:a\s+|o\s+)?pasta(?:\s+(?:de\s+)?(.+))?$"
+)
 _OPEN = re.compile(
     r"^(?:abra|abrir|abre|inicie|iniciar|execute|executar|rode|rodar)\s+"
     r"(?:o\s+|a\s+|programa\s+)?(.+)$"
@@ -232,6 +236,11 @@ class AutomationCommands:
         if match:
             result = input_control.scroll(int(match.group(1)), self.policy)
             return f"Rolei {result['amount']}."
+
+        match = _OPEN_FOLDER.match(text)
+        if match:
+            result = files.open_folder((match.group(1) or "").strip(), self.policy)
+            return f"Abri a pasta {result['path']}."
 
         match = _CLOSE.match(text)
         if match:

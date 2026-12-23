@@ -7,34 +7,22 @@ hosts locais ou privados.
 
 from __future__ import annotations
 
-import ipaddress
-import socket
+import logging
 import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
 
 from jarvis.automation.safety import SafetyPolicy
+from jarvis.core.net_safety import (
+    ensure_public_host,
+    host_addresses as _host_addresses,
+    validate_url as _validate_url,
+)
 
-_ALLOWED_SCHEMES = frozenset({"http", "https"})
-_LOCAL_HOSTS = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
+logger = logging.getLogger(__name__)
+
 _BAD_NAME = "<>:\"|?*"
-
-
-def _validate_url(url: str) -> str:
-    text = url.strip()
-    parsed = urlparse(text)
-    if parsed.scheme.lower() not in _ALLOWED_SCHEMES or not parsed.netloc:
-        raise ValueError("A URL deve usar http ou https e ter um host.")
-    if parsed.username or parsed.password:
-        raise ValueError("A URL não pode conter credenciais.")
-    return text
-
-
-def _host_addresses(host: str) -> set[str]:
-    """Resolve o host. Isolado para os testes não usarem a rede."""
-    return {info[4][0] for info in socket.getaddrinfo(host, None)}
 
 
 def _ensure_public_host(url: str) -> None:
@@ -43,22 +31,7 @@ def _ensure_public_host(url: str) -> None:
     Raises:
         ValueError: Host local, privado ou sem endereço público.
     """
-    host = (urlparse(url).hostname or "").lower()
-    if not host or host in _LOCAL_HOSTS:
-        raise ValueError("O download não pode usar um endereço local.")
-    try:
-        addresses = _host_addresses(host)
-    except (OSError, UnicodeError) as exc:
-        raise ValueError(f"Não foi possível resolver o host: {host}") from exc
-    if not addresses:
-        raise ValueError(f"O host não tem endereço: {host}")
-    for address in addresses:
-        try:
-            ip = ipaddress.ip_address(address.split("%", 1)[0])
-        except ValueError as exc:
-            raise ValueError(f"Endereço inválido para o host: {host}") from exc
-        if not ip.is_global:
-            raise ValueError("O download não pode usar um endereço local ou privado.")
+    ensure_public_host(url, resolver=_host_addresses)
 
 
 def open_site(

@@ -22,12 +22,6 @@ from .document_reader import (
     DocumentResult,
     UnsupportedDocumentError,
 )
-from .elements import (
-    ElementDetection,
-    ElementDetectionError,
-    ElementDetector,
-    VisualElement,
-)
 
 __all__ = [
     "ScreenCapture",
@@ -45,8 +39,4 @@ __all__ = [
     "DocumentError",
     "DocumentReadError",
     "UnsupportedDocumentError",
-    "ElementDetector",
-    "ElementDetection",
-    "ElementDetectionError",
-    "VisualElement",
 ]

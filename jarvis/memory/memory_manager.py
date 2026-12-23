@@ -43,7 +43,6 @@ PROFILE_CONTEXT_MAX_CHARS = 600
 
 #: Modelo de embeddings padrão: multilíngue (384 dimensões), bom em português.
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-
 # Embedding models loaded lazily to avoid heavy import at startup.
 # The import of ``sentence_transformers`` takes about 25 s on Windows. The lock
 # keeps two threads from loading a model at the same time.

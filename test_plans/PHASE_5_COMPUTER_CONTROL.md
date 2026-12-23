@@ -26,7 +26,6 @@ O JARVIS abre programas, manipula arquivos, usa mouse e teclado, controla janela
 - Regressão: o sistema continua funcional com automação desligada ou com `pyautogui` ausente.
 
 ### 2.2 Fora do escopo
-- Preencher formulários no navegador (incremento futuro).
 - Fases 6 a 11 (pesquisa web, integrações externas, skills, agentes).
 - Teste de carga e desempenho.
 
