@@ -33,6 +33,7 @@ from jarvis.ui.ws_protocol import (
     dumps,
     parse_client_message,
 )
+from jarvis.voice.latency import LatencyTrace
 from jarvis.voice.stt import SpeechToText, STTError, STTUnavailableError
 from jarvis.voice.utterance import UtteranceBuffer, UtteranceError
 
@@ -61,6 +62,7 @@ def build_ws_router(
     get_wake_word: Callable[[], Any] | None = None,
     wake_min_rms: float = DEFAULT_WAKE_MIN_RMS,
     wake_debug: bool = False,
+    voice_latency_log: bool = False,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
@@ -242,6 +244,7 @@ def build_ws_router(
             turn_session_id: str | None,
             *,
             thinking_sent: bool = False,
+            trace: LatencyTrace | None = None,
         ) -> None:
             nonlocal active_turn, active_cancel
             cancel = asyncio.Event()
@@ -258,6 +261,7 @@ def build_ws_router(
                     wake_word=wake,
                     worker=voice_worker,
                     cancel=cancel,
+                    trace=trace,
                 )
             )
 
@@ -339,12 +343,20 @@ def build_ws_router(
                         )
                         continue
                     wav_bytes = utterance.finish()
+                    trace = LatencyTrace() if voice_latency_log else None
+                    if trace is not None:
+                        trace.mark("audio_end_recebido")
                     session_id, session_error = current_session(message)
                     if session_error is not None:
                         await send("error", **session_error)
                         continue
                     text = await _transcribe(
-                        send, stt, voice_worker, wav_bytes, utterance_rate(message)
+                        send,
+                        stt,
+                        voice_worker,
+                        wav_bytes,
+                        utterance_rate(message),
+                        trace=trace,
                     )
                     if text is None:
                         await send("state", value="idle")
@@ -363,7 +375,7 @@ def build_ws_router(
                         await send("audio", rms=0, bands=[])
                         continue
                     await stop_active_turn()
-                    start_turn(text, session_id)
+                    start_turn(text, session_id, trace=trace)
                     continue
 
                 if message_type != "user_text":
@@ -535,6 +547,8 @@ async def _transcribe(
     executor: ThreadPoolExecutor,
     wav_bytes: bytes,
     sample_rate: int,
+    *,
+    trace: LatencyTrace | None = None,
 ) -> str | None:
     """Transcreve a fala no backend, fora do event loop (D-002).
 
@@ -559,6 +573,8 @@ async def _transcribe(
 
     loop = asyncio.get_running_loop()
     timeout = float(getattr(stt, "timeout_seconds", 30.0))
+    if trace is not None:
+        trace.mark("stt_inicio")
     try:
         text = await asyncio.wait_for(
             loop.run_in_executor(
@@ -584,6 +600,9 @@ async def _transcribe(
     except STTError as exc:
         await send("error", code="stt_error", message=f"Falha na transcrição: {exc}")
         return None
+    finally:
+        if trace is not None:
+            trace.mark("stt_fim")
     return text
 
 
@@ -599,6 +618,7 @@ async def _run_turn(
     wake_word: Any = None,
     worker: ThreadPoolExecutor | None = None,
     cancel: asyncio.Event | None = None,
+    trace: LatencyTrace | None = None,
 ) -> bool:
     """Executa o turno e envia a sequência de estados.
 
@@ -614,42 +634,52 @@ async def _run_turn(
         await send("state", value="thinking", session_id=session_id)
 
     try:
-        result = await _relay_stream(
-            send, conversation_manager, executor, session_id, text
+        try:
+            result = await _relay_stream(
+                send,
+                conversation_manager,
+                executor,
+                session_id,
+                text,
+                trace=trace,
+            )
+        except Exception as exc:  # noqa: BLE001 - reportado ao cliente
+            # N4/D-04: o cliente recebe mensagem estável; o detalhe fica no log.
+            logger.warning("Falha no turno WebSocket (%s).", type(exc).__name__)
+            await send(
+                "error",
+                code="provider_unavailable",
+                message="O provedor de IA está indisponível. Tente de novo.",
+            )
+            await send("state", value="idle")
+            return True
+
+        if cancel is not None and cancel.is_set():
+            return False
+
+        response_text = result.get("response", "") if result else ""
+        # Ordem do protocolo: fecha o caption e só então muda de estado.
+        await send("caption", text=response_text, final=True)
+        await send("state", value="speaking")
+
+        completed = await _emit_speech_audio(
+            send,
+            worker or executor,
+            tts,
+            response_text,
+            wake_word=wake_word,
+            cancel=cancel,
+            trace=trace,
         )
-    except Exception as exc:  # noqa: BLE001 - reportado ao cliente
-        # N4/D-04: o cliente recebe mensagem estável; o detalhe fica no log.
-        logger.warning("Falha no turno WebSocket (%s).", type(exc).__name__)
-        await send(
-            "error",
-            code="provider_unavailable",
-            message="O provedor de IA está indisponível. Tente de novo.",
-        )
+        if not completed:
+            return False
+
         await send("state", value="idle")
+        await send("audio", rms=0, bands=[])
         return True
-
-    if cancel is not None and cancel.is_set():
-        return False
-
-    response_text = result.get("response", "") if result else ""
-    # Ordem do protocolo: fecha o caption e só então muda de estado.
-    await send("caption", text=response_text, final=True)
-    await send("state", value="speaking")
-
-    completed = await _emit_speech_audio(
-        send,
-        worker or executor,
-        tts,
-        response_text,
-        wake_word=wake_word,
-        cancel=cancel,
-    )
-    if not completed:
-        return False
-
-    await send("state", value="idle")
-    await send("audio", rms=0, bands=[])
-    return True
+    finally:
+        if trace is not None:
+            logger.info(trace.format_line())
 
 
 async def _emit_speech_audio(
@@ -660,6 +690,7 @@ async def _emit_speech_audio(
     *,
     wake_word: Any = None,
     cancel: asyncio.Event | None = None,
+    trace: LatencyTrace | None = None,
 ) -> bool:
     """Envia o envelope ``audio`` com os valores reais do WAV (D-008).
 
@@ -682,10 +713,16 @@ async def _emit_speech_audio(
         wake_word.set_assistant_speaking(True)
     try:
         try:
+            if trace is not None:
+                trace.mark("tts_inicio")
             wav_bytes = await loop.run_in_executor(executor, synthesize, response_text)
         except Exception as exc:  # noqa: BLE001 - voz é opcional
             logger.warning("Falha no TTS do WebSocket (%s).", type(exc).__name__)
             return True
+        finally:
+            if trace is not None:
+                trace.mark("tts_fim")
+                trace.mark("tts_primeira_frase_fim")
 
         if cancel is not None and cancel.is_set():
             return False
@@ -696,6 +733,8 @@ async def _emit_speech_audio(
             bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
             if not math.isfinite(rms) or rms <= 0:
                 continue
+            if trace is not None:
+                trace.mark("audio_enviado")
             await send("audio", rms=rms, bands=bands)
             await asyncio.sleep(AUDIO_FRAME_SECONDS)
         return True
@@ -710,6 +749,8 @@ async def _relay_stream(
     executor: ThreadPoolExecutor,
     session_id: str,
     text: str,
+    *,
+    trace: LatencyTrace | None = None,
 ) -> dict[str, str] | None:
     """Consome ``chat_stream`` em uma thread e repassa cada delta ao cliente.
 
@@ -744,8 +785,12 @@ async def _relay_stream(
                 raise event
             if event["type"] == "delta":
                 accumulated += event["text"]
+                if trace is not None:
+                    trace.mark("llm_primeiro_delta")
                 await send("caption", text=accumulated, final=False)
             elif event["type"] == "done":
+                if trace is not None:
+                    trace.mark("llm_fim")
                 result = event["result"]
     finally:
         # A thread já terminou quando o sentinela foi enfileirado.

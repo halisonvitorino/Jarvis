@@ -84,6 +84,9 @@ const WAKE_REPLY = "Sim, Halison?";
 /** Alternativa de transcrição do navegador: só com `VITE_JARVIS_BROWSER_STT=1`. */
 const BROWSER_STT =
   (import.meta.env as Record<string, string | undefined>)["VITE_JARVIS_BROWSER_STT"] === "1";
+/** Log de latência da fala no console: só com `VITE_JARVIS_LATENCY_LOG=1`. */
+const LATENCY_LOG =
+  (import.meta.env as Record<string, string | undefined>)["VITE_JARVIS_LATENCY_LOG"] === "1";
 const newConv = (): Conv => ({
   id: crypto.randomUUID(),
   title: "Nova conversa",
@@ -168,6 +171,8 @@ function Index() {
   const simSpeak = useRef(0);
   const recRef = useRef<RecognitionLike | null>(null);
   const captureRef = useRef<Capture | null>(null);
+  // Instante do `audio_end` enviado, para medir o tempo até o primeiro áudio.
+  const audioEndAtRef = useRef<number | null>(null);
   const wakeOpeningRef = useRef(false);
   const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toggleMicRef = useRef<() => Promise<void>>(async () => {});
@@ -562,6 +567,15 @@ function Index() {
     return () => cancelAnimationFrame(raf);
   }, [sim, voice]);
 
+  /** Loga o tempo até o primeiro áudio audível (audio_end → onplay). */
+  function logTtfa() {
+    if (!LATENCY_LOG) return;
+    const started = audioEndAtRef.current;
+    if (started === null) return;
+    audioEndAtRef.current = null;
+    console.info(`[VOICE-LATENCY] ttfa=${Math.round(performance.now() - started)}ms`);
+  }
+
   /**
    * Fala no navegador: pede o WAV ao servidor e toca com `HTMLAudioElement`.
    *
@@ -600,6 +614,7 @@ function Index() {
         finish();
         return;
       }
+      logTtfa();
       // A API reduzida não expõe `onend`: estima a duração da fala.
       setTimeout(finish, 900 + t.length * 70);
     };
@@ -614,7 +629,10 @@ function Index() {
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const tocando = playSpeech(window as unknown as AudioWindowLike, url, {
-          onPlay: () => setSt("speaking"),
+          onPlay: () => {
+            setSt("speaking");
+            logTtfa();
+          },
           onEnded: () => {
             URL.revokeObjectURL(url);
             setSt("idle");
@@ -862,6 +880,8 @@ function Index() {
     const sink = (message: CaptureMessage) => {
       const socket = wsRef.current;
       if (socket?.readyState !== WebSocket.OPEN) return;
+      if (message["type"] === "audio_end") audioEndAtRef.current = performance.now();
+      if (message["type"] === "audio_start") audioEndAtRef.current = null;
       try {
         socket.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
       } catch {

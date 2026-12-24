@@ -221,6 +221,7 @@ def create_app(
             get_wake_word=lambda: getattr(app.state, "wake_word", None),
             wake_min_rms=resolved.wake_word_rms,
             wake_debug=resolved.wake_word_debug,
+            voice_latency_log=resolved.voice_latency_log,
         )
     )
     return app

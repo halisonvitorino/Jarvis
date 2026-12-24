@@ -134,6 +134,8 @@ class Settings(BaseSettings):
     stt_timeout_seconds: float = Field(default=30.0, gt=0)
     tts_max_characters: int = Field(default=2000, gt=0)
     capture_enabled: bool = Field(default=True)
+    #: Log de latência por turno de voz (Fase 0 do plano de latência).
+    voice_latency_log: bool = Field(default=False)
 
     # Busca na web (Fase 6): sem chave de API, usa o HTML do DuckDuckGo.
     web_search_enabled: bool = Field(default=True)
