@@ -146,6 +146,8 @@ class Settings(BaseSettings):
     wake_word_phrase: str = Field(default="jarvis")
     #: RMS mínimo da janela para chamar o STT (abaixo disso é silêncio).
     wake_word_rms: float = Field(default=0.01, ge=0.0, le=1.0)
+    #: Log de diagnóstico da Wake Word: RMS e transcrição de cada janela.
+    wake_word_debug: bool = Field(default=False)
 
     # Automação (Fase 5). Desligada por padrão.
     automation_enabled: bool = Field(default=False)

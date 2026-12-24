@@ -83,10 +83,12 @@ class TranscriptWakeWordProvider:
         stt: SpeechToText | None = None,
         wake_words: Optional[List[str]] = None,
         sample_rate: int = PROVIDER_SAMPLE_RATE,
+        debug: bool = False,
     ) -> None:
         self.stt = stt or SpeechToText()
         self.wake_words = [word.lower() for word in (wake_words or ["jarvis"])]
         self.sample_rate = sample_rate
+        self.debug = debug
 
     def detect(self, samples: Sequence[float]) -> float:
         """Devolve 1.0 quando a transcrição tem uma palavra de ativação."""
@@ -105,8 +107,18 @@ class TranscriptWakeWordProvider:
             )
         except STTError as exc:
             logger.debug("Falha STT no provedor de wake word: %s", exc)
+            if self.debug:
+                logger.info("[WAKE-DEBUG] janela: falha no STT (%s)", exc)
             return 0.0
-        return 1.0 if _find_wake_word(text, self.wake_words) else 0.0
+        matched = _find_wake_word(text, self.wake_words)
+        if self.debug:
+            logger.info(
+                "[WAKE-DEBUG] janela transcrita: %r | palavra %r: %s",
+                text,
+                self.wake_words[0],
+                "ENCONTRADA" if matched else "não encontrada",
+            )
+        return 1.0 if matched else 0.0
 
 
 class WakeWordDetector:
@@ -121,6 +133,7 @@ class WakeWordDetector:
         cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
         required_hits: int = REQUIRED_HITS,
         clock: Callable[[], float] = time.monotonic,
+        debug: bool = False,
     ) -> None:
         """Inicializa o detector.
 
@@ -134,8 +147,9 @@ class WakeWordDetector:
             clock: Relógio monotônico, injetável nos testes.
         """
         self.wake_words = wake_words or ["jarvis"]
+        self.debug = debug
         self.provider = provider or TranscriptWakeWordProvider(
-            stt=stt, wake_words=self.wake_words
+            stt=stt, wake_words=self.wake_words, debug=debug
         )
         self.threshold = threshold
         self.cooldown_seconds = cooldown_seconds
@@ -230,6 +244,12 @@ class WakeWordDetector:
         # Sem teto, um STT lento acumularia janelas e memória sem limite.
         if self._queue.qsize() < MAX_PENDING_WINDOWS:
             self._queue.put(list(samples))
+        elif self.debug:
+            logger.info(
+                "[WAKE-DEBUG] janela descartada: fila cheia (%d pendentes, "
+                "STT não acompanha o ritmo)",
+                self._queue.qsize(),
+            )
 
     def feed(self, samples: Sequence[float]) -> bool:
         """Processa uma janela agora.
@@ -309,6 +329,12 @@ class WakeWordDetector:
         if self._is_stale(generation, token):
             return False
         if score < self.threshold:
+            if self.debug and self._hits:
+                logger.info(
+                    "[WAKE-DEBUG] sequência quebrada: %d/%d acertos zerados",
+                    self._hits,
+                    self.required_hits,
+                )
             self._hits = 0
             return False
         return self._register_hit(
@@ -325,6 +351,12 @@ class WakeWordDetector:
         if self._is_stale(generation, token):
             return False
         self._hits += 1
+        if self.debug:
+            logger.info(
+                "[WAKE-DEBUG] acerto %d/%d janelas seguidas",
+                self._hits,
+                self.required_hits,
+            )
         if self._hits < self.required_hits:
             return False
         now = self._clock()

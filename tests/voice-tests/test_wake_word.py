@@ -260,3 +260,39 @@ class ProvedorBloqueado:
     def detect(self, samples) -> float:  # noqa: ANN001 - contrato do provedor
         self.liberar.wait(2.0)
         return 0.0
+
+
+def test_debug_loga_transcricao_da_janela(caplog) -> None:
+    class SttFalso:
+        def transcribe_from_bytes(
+            self, wav: bytes, sample_rate: int, initial_prompt: str | None = None
+        ) -> str:
+            return "já vi"
+
+    provider = TranscriptWakeWordProvider(
+        stt=SttFalso(), wake_words=["jarvis"], debug=True
+    )
+
+    with caplog.at_level("INFO"):
+        assert provider.detect([0.1] * 16) == 0.0
+
+    assert "[WAKE-DEBUG] janela transcrita: 'já vi'" in caplog.text
+    assert "não encontrada" in caplog.text
+
+
+def test_debug_loga_acerto_e_sequencia_quebrada(caplog) -> None:
+    detector = WakeWordDetector(
+        wake_words=["jarvis"],
+        provider=ProvedorFalso([1.0, 0.0]),
+        clock=Relogio(),
+        debug=True,
+    )
+    detector.set_callback(lambda phrase: None)
+    detector.start_listening()
+
+    with caplog.at_level("INFO"):
+        detector.feed([0.0] * 4)
+        detector.feed([0.0] * 4)
+
+    assert "[WAKE-DEBUG] acerto 1/2" in caplog.text
+    assert "sequência quebrada" in caplog.text

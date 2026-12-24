@@ -81,7 +81,9 @@ def _create_wake_word(settings: Settings, stt: Any | None = None) -> Any | None:
         from jarvis.voice.wake_word import WakeWordDetector
 
         detector = WakeWordDetector(
-            wake_words=[settings.wake_word_phrase], stt=stt
+            wake_words=[settings.wake_word_phrase],
+            stt=stt,
+            debug=settings.wake_word_debug,
         )
         detector.set_callback(lambda phrase: logger.info("Wake word detectada: %s", phrase))
         if settings.wake_word_enabled:
@@ -217,6 +219,7 @@ def create_app(
             voice_executor=voice_executor,
             get_wake_word=lambda: getattr(app.state, "wake_word", None),
             wake_min_rms=resolved.wake_word_rms,
+            wake_debug=resolved.wake_word_debug,
         )
     )
     return app

@@ -130,6 +130,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_WAKE_WORD_ENABLED`               | `false`                                                       | Liga a escuta da Wake Word na inicialização                         |
 | `JARVIS_WAKE_WORD_PHRASE`                | `jarvis`                                                      | Palavra de ativação                                                 |
 | `JARVIS_WAKE_WORD_RMS`                   | `0.01`                                                        | RMS mínimo da janela para chamar o STT (descarta silêncio)           |
+| `JARVIS_WAKE_WORD_DEBUG`                 | `false`                                                       | Loga RMS e transcrição de cada janela de escuta (diagnóstico)       |
 | `JARVIS_AUTOMATION_ENABLED`              | `false`                                                       | Liga as rotas de controle do computador                             |
 | `JARVIS_AUTOMATION_INPUT_ENABLED`        | `false`                                                       | Liga mouse, teclado e atalhos                                       |
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |

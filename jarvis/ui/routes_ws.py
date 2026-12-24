@@ -60,6 +60,7 @@ def build_ws_router(
     voice_executor: ThreadPoolExecutor | None = None,
     get_wake_word: Callable[[], Any] | None = None,
     wake_min_rms: float = DEFAULT_WAKE_MIN_RMS,
+    wake_debug: bool = False,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
@@ -109,7 +110,9 @@ def build_ws_router(
         notifier: asyncio.Task[None] | None = None
         feeder: _WakeWindowFeeder | None = None
         if wake is not None:
-            feeder = _WakeWindowFeeder(wake, min_rms=wake_min_rms)
+            feeder = _WakeWindowFeeder(
+                wake, min_rms=wake_min_rms, debug=wake_debug
+            )
 
         if owns_wake and wake is not None:
 
@@ -420,10 +423,15 @@ class _WakeWindowFeeder:
     """
 
     def __init__(
-        self, detector: Any, min_rms: float = DEFAULT_WAKE_MIN_RMS
+        self,
+        detector: Any,
+        min_rms: float = DEFAULT_WAKE_MIN_RMS,
+        debug: bool = False,
     ) -> None:
         self._detector = detector
         self._min_rms = min_rms
+        self._debug = debug
+        self._window_count = 0
         self._buffer = np.zeros(0, dtype=np.float32)
 
     def feed(self, samples: np.ndarray) -> None:
@@ -437,8 +445,25 @@ class _WakeWindowFeeder:
         while self._buffer.size >= WAKE_WINDOW_SAMPLES:
             window = self._buffer[:WAKE_WINDOW_SAMPLES]
             rms = float(np.sqrt(np.mean(np.square(window))))
+            self._window_count += 1
             if rms >= self._min_rms:
+                if self._debug:
+                    logger.info(
+                        "[WAKE-DEBUG] janela #%d (1,5 s): RMS %.4f >= %.4f, "
+                        "enviada ao detector",
+                        self._window_count,
+                        rms,
+                        self._min_rms,
+                    )
                 self._detector.submit(window.tolist())
+            elif self._debug:
+                logger.info(
+                    "[WAKE-DEBUG] janela #%d (1,5 s): RMS %.4f < %.4f, "
+                    "descartada como silêncio",
+                    self._window_count,
+                    rms,
+                    self._min_rms,
+                )
             self._buffer = self._buffer[WAKE_STEP_SAMPLES:]
 
 
