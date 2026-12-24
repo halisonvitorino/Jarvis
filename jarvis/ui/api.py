@@ -40,6 +40,7 @@ from jarvis.ui.routes_automation import build_automation_router
 from jarvis.ui.routes_http import STATIC_DIR, build_http_router
 from jarvis.ui.routes_ws import build_ws_router
 from jarvis.vision.screenshot import ScreenCapture
+from jarvis.voice.filler import FillerBank
 from jarvis.voice.stt import SpeechToText
 from jarvis.voice.tts import TextToSpeech
 
@@ -135,6 +136,7 @@ def create_app(
     stt: SpeechToText | None = None,
     settings: Settings | None = None,
     capture: ScreenCapture | None = None,
+    voice_fillers: Any | None = None,
 ) -> FastAPI:
     """Cria a aplicação FastAPI.
 
@@ -182,6 +184,23 @@ def create_app(
                 daemon=True,
             ).start()
 
+        # Frases de espera fixas: pré-sintetizadas em memória na subida.
+        bank = voice_fillers
+        if (
+            bank is None
+            and resolved.voice_filler_enabled
+            and tts is not None
+            and load_tts
+        ):
+            bank = FillerBank()
+            Thread(
+                target=bank.prime,
+                args=(tts,),
+                name="jarvis-voice-fillers",
+                daemon=True,
+            ).start()
+        application.state.voice_fillers = bank
+
         detector = _create_wake_word(resolved, speech_to_text)
         application.state.wake_word = detector
 
@@ -195,6 +214,8 @@ def create_app(
             voice_executor.shutdown(wait=True, cancel_futures=True)
 
     app = FastAPI(title="Jarvis", version="0.1.0", lifespan=lifespan)
+    # Frases de espera injetadas já valem antes do lifespan (testes).
+    app.state.voice_fillers = voice_fillers
     # CORS por último na pilha (primeiro add_middleware = mais interno), para
     # que o guard de loopback continue sendo a primeira barreira. O preflight
     # chega de um browser local, então passa pelo guard e é respondido aqui.
@@ -247,6 +268,8 @@ def create_app(
             wake_debug=resolved.wake_word_debug,
             voice_latency_log=resolved.voice_latency_log,
             tts_streaming=resolved.tts_streaming,
+            get_voice_fillers=lambda: getattr(app.state, "voice_fillers", None),
+            voice_filler_delay_ms=resolved.voice_filler_delay_ms,
         )
     )
     return app

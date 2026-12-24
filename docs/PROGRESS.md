@@ -5,6 +5,72 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# Melhoria da latência do chat de voz em cascata (24/12/2026)
+
+Execução do plano `docs/plano-latencia-voz-cascata.md` na branch
+`feat/avatar-expressive`.
+
+## O que foi entregue
+
+- **Fase 0** — `jarvis/voice/latency.py` (`LatencyTrace`), marcos
+  `audio_end_recebido`, `stt_inicio`, `stt_fim`, `llm_primeiro_delta`, `llm_fim`,
+  `tts_inicio`, `tts_fim`, `tts_primeira_frase_fim`, `audio_enviado`. Linha
+  `[VOICE-LATENCY]` atrás de `JARVIS_VOICE_LATENCY_LOG` (padrão `false`).
+  Frontend loga o TTFA (`audio_end` → `onplay`) com
+  `VITE_JARVIS_LATENCY_LOG=1`.
+- **Fase 1** — Whisper pré-carregado em thread de fundo
+  (`JARVIS_STT_WARMUP`, padrão `true`; falha não derruba o app),
+  `JARVIS_STT_BEAM_SIZE` (padrão 5; recomendo 1 no `.env.example`) e
+  `JARVIS_STT_CPU_THREADS` (padrão 0 = biblioteca). `CAPTURE_SILENCE_MS`
+  1200 → 800 ms.
+- **Fase 2** — `jarvis/voice/sentence_splitter.py` (fatiador incremental com
+  abreviações, decimais, milhares, reticências, aspas e corte antecipado).
+  Canal `speech_audio` no protocolo v1 (`turn_id`, `seq`, `data` base64, `final`).
+  O envelope `audio` do avatar vem do mesmo WAV tocado: fim da síntese
+  duplicada. Fila de reprodução no frontend (`enqueueSpeech`/`hasPendingSpeech`),
+  descarte de áudio de turno cancelado e fallback para `/api/voice/speak` /
+  voz do navegador quando nenhum áudio chega. Flag `JARVIS_TTS_STREAMING`
+  (padrão `true`; `false` restaura o caminho antigo inteiro).
+- **Fase 4** — Modo voz no prompt (`PromptBuilder.voice_instruction`),
+  `JARVIS_VOICE_MAX_TOKENS` (padrão 512) e `JARVIS_VOICE_PROVIDER` (provedor
+  preferido com fallback para a ordem normal). Turno de texto inalterado.
+  Transcrição parcial não foi implementada (opcional e dependente de medição
+  no ambiente real).
+- **Fase 5** — `jarvis/voice/filler.py` (frases fixas pré-sintetizadas em
+  memória, rodízio, no máximo uma por turno, só depois de
+  `JARVIS_VOICE_FILLER_DELAY_MS` = 900 ms sem primeiro delta).
+  `jarvis/voice/tts_cache.py` cacheia só frases fixas do sistema
+  (`Sim, Halison?` e frases de espera), com limite e `clear()`. Flags
+  `JARVIS_VOICE_FILLER_ENABLED` e `JARVIS_TTS_CACHE` (padrão `true`).
+
+## Decisão sobre a Fase 3 (VAD)
+
+Não implementada nesta rodada. O `silero-vad` não está instalado neste
+ambiente e a regra do plano é manter o caminho atual se o VAD não ganhar no
+ambiente real de uso. O endpoint atual (RMS >= 0,02 + 800 ms de silêncio)
+continua ativo. Próximo passo: medir Silero VAD no servidor ou WASM no
+frontend e, só se ganhar em 10/10 comandos sem cortes, ligar atrás de
+`JARVIS_VOICE_VAD`.
+
+## Validação
+
+- Backend: pytest dos testes de voz, WebSocket, STT/TTS, streaming, filler e
+  cache — ver saída dos commits das fases.
+- Frontend: `npx tsc --noEmit`, `npm test` (fila de fala, captura 800 ms) e
+  `npx eslint src/lib src/components/avatar` — erros restantes de lint são
+  pré-existentes (fins de linha CRLF e 3 regras antigas em `voice.ts`,
+  `audio-capture.ts` e `voice.test.ts`).
+- **Não coletado**: baseline real de 5 interações com microfone (seção 4 do
+  plano) e a validação manual da seção 10. Esta sessão não tem microfone nem
+  provedor LLM reais. Rodar com `JARVIS_VOICE_LATENCY_LOG=true` e
+  `VITE_JARVIS_LATENCY_LOG=1` antes de comparar ganhos.
+- Observação de ambiente: o teste pré-existente
+  `test_chat_nao_reproduz_audio_no_servidor` travou neste ambiente também na
+  branch sem as mudanças (carga de embeddings/rede); os demais testes de voz
+  passaram.
+
+---
+
 # Fase atual
 
 PHASE 5 - COMPUTER CONTROL: primeira rodada implementada em 12/12/2026;

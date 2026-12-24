@@ -144,6 +144,13 @@ class Settings(BaseSettings):
     voice_latency_log: bool = Field(default=False)
     #: TTS por frases em streaming no WebSocket (Fase 2).
     tts_streaming: bool = Field(default=True)
+    #: Modo voz no LLM (Fase 4): teto de tokens e provedor preferido.
+    voice_max_tokens: int = Field(default=512, gt=0)
+    voice_provider: str = Field(default="")
+    #: Frases de espera e cache de frases do sistema (Fase 5).
+    voice_filler_enabled: bool = Field(default=True)
+    voice_filler_delay_ms: int = Field(default=900, ge=0, le=5000)
+    tts_cache: bool = Field(default=True)
 
     # Busca na web (Fase 6): sem chave de API, usa o HTML do DuckDuckGo.
     web_search_enabled: bool = Field(default=True)
@@ -229,6 +236,13 @@ class Settings(BaseSettings):
 
         self.default_provider = provider
         self.provider_order = self._normalize_order(provider)
+        voice_provider = (self.voice_provider or "").strip().lower()
+        if voice_provider and voice_provider not in KNOWN_PROVIDERS:
+            raise ValueError(
+                f"voice_provider='{self.voice_provider}' inválido. "
+                f"Use: {', '.join(sorted(KNOWN_PROVIDERS))}."
+            )
+        self.voice_provider = voice_provider
         return self
 
     def _normalize_order(self, provider: str) -> list[str]:

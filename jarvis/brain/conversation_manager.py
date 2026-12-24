@@ -358,6 +358,7 @@ class ConversationManager:
         model: str,
         prompt: str,
         system_prompt: str,
+        max_tokens: int = 2048,
     ) -> Iterator[str]:
         """Transmite a resposta do provedor em deltas (C-006).
 
@@ -372,7 +373,7 @@ class ConversationManager:
             model=model,
             temperature=0.7,
             top_p=0.95,
-            max_tokens=2048,
+            max_tokens=max_tokens,
         )
 
     def _try_all_providers(
@@ -420,7 +421,9 @@ class ConversationManager:
     # ------------------------------------------------------------------
     # Turno: prompt, geração e persistência
     # ------------------------------------------------------------------
-    def _build_prompt(self, session_key: str, message: str) -> tuple[str, str]:
+    def _build_prompt(
+        self, session_key: str, message: str, *, voice_mode: bool = False
+    ) -> tuple[str, str]:
         """Monta (prompt, system_prompt) com histórico, perfil e memórias.
 
         Falha da memória vetorial não derruba o turno (A-04): o histórico
@@ -441,6 +444,7 @@ class ConversationManager:
             profile=self._profile_context(),
             now_text=now_context(),
             web_context=web_context,
+            voice_mode=voice_mode,
         )
         return prompt, system_prompt
 
@@ -754,11 +758,19 @@ class ConversationManager:
                 "Todos os provedores de IA falharam com a imagem."
             ) from last_error
 
+    def _voice_start_provider(self) -> str:
+        """Provedor preferido do turno de voz, com fallback para a ordem normal."""
+        configured = (getattr(self.settings, "voice_provider", "") or "").strip().lower()
+        if configured and configured in self.model_router.providers:
+            return configured
+        return self.settings.default_provider
+
     def chat_stream(
         self,
         session_id: str,
         message: str,
         request_id: str | None = None,
+        voice_mode: bool = False,
     ) -> Iterator[dict[str, Any]]:
         """Executa um turno transmitindo a resposta em deltas (C-006).
 
@@ -812,8 +824,15 @@ class ConversationManager:
                 }
                 return
 
-            prompt, system_prompt = self._build_prompt(session_key, message)
-            start_provider = self.settings.default_provider
+            prompt, system_prompt = self._build_prompt(
+                session_key, message, voice_mode=voice_mode
+            )
+            start_provider = (
+                self._voice_start_provider()
+                if voice_mode
+                else self.settings.default_provider
+            )
+            voice_max_tokens = int(getattr(self.settings, "voice_max_tokens", 2048))
 
             parts: list[str] = []
             used_provider: str | None = None
@@ -823,9 +842,19 @@ class ConversationManager:
             for provider in self._provider_sequence(start_provider):
                 for model in self.model_router.resolve_models(provider):
                     try:
-                        for delta in self._generate_stream_with_provider(
-                            provider, model, prompt, system_prompt
-                        ):
+                        if voice_mode:
+                            stream_iter = self._generate_stream_with_provider(
+                                provider,
+                                model,
+                                prompt,
+                                system_prompt,
+                                max_tokens=voice_max_tokens,
+                            )
+                        else:
+                            stream_iter = self._generate_stream_with_provider(
+                                provider, model, prompt, system_prompt
+                            )
+                        for delta in stream_iter:
                             if delta:
                                 parts.append(delta)
                                 yield {"type": "delta", "text": delta}

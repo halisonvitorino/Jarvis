@@ -17,6 +17,13 @@ class PromptBuilder:
         "responder perguntas de tempo."
     )
 
+    voice_instruction = (
+        "Modo voz: a resposta será falada em voz alta. Responda em português do "
+        "Brasil com frases curtas e naturais. Não use markdown, listas longas, "
+        "tabelas, código ou símbolos. Se o usuário pedir mais detalhes, você "
+        "pode detalhar."
+    )
+
     profile_heading = "Perfil do usuário (memória de longo prazo):"
     now_heading = "Data e hora atuais:"
     web_heading = "Resultados da busca na web:"
@@ -35,14 +42,18 @@ class PromptBuilder:
         *,
         now_text: str | None = None,
         web_context: str | None = None,
+        voice_mode: bool = False,
     ) -> str:
         """Instrução do sistema, com perfil, data/hora e busca web quando existirem.
 
         O perfil é do usuário, não da sessão: ele entra em toda conversa para o
         modelo não "esquecer" fatos entre sessões. Sem os argumentos opcionais a
-        saída continua igual a ``system_prompt``.
+        saída continua igual a ``system_prompt``. Com ``voice_mode``, entra a
+        instrução de resposta curta e falável do turno de voz.
         """
         parts = [cls.system_prompt]
+        if voice_mode:
+            parts.append(cls.voice_instruction)
         if now_text and now_text.strip():
             parts.append(f"{cls.now_heading}\n{now_text.strip()}")
         if web_context and web_context.strip():

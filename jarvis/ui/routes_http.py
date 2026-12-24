@@ -42,6 +42,7 @@ from jarvis.vision.screenshot import (
     ScreenshotError,
 )
 from jarvis.voice.tts import TextToSpeech, TTSError
+from jarvis.voice.tts_cache import TTSCache
 
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -72,6 +73,7 @@ def build_http_router(
     document_reader = DocumentReader()
     last_capture: dict[str, float] = {}
     wake_word_provider = get_wake_word or (lambda: None)
+    speech_cache = TTSCache()
 
     @router.get("/", response_class=FileResponse)
     def index() -> FileResponse:
@@ -196,6 +198,15 @@ def build_http_router(
                     "message": "O sintetizador de voz não está disponível.",
                 },
             )
+        cacheable = current_settings.tts_cache and TTSCache.is_cacheable(payload.text)
+        if cacheable:
+            cached = speech_cache.get(payload.text)
+            if cached is not None:
+                return Response(
+                    content=cached,
+                    media_type="audio/wav",
+                    headers={"Cache-Control": "no-store"},
+                )
         try:
             audio = tts.synthesize_bytes(payload.text)
         except TTSError as exc:
@@ -206,6 +217,8 @@ def build_http_router(
                     "message": f"O sintetizador de voz falhou: {exc}",
                 },
             )
+        if cacheable:
+            speech_cache.put(payload.text, audio)
         return Response(
             content=audio,
             media_type="audio/wav",

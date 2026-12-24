@@ -123,6 +123,11 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_VOICE_LATENCY_LOG`               | `false`                                                       | Loga a latência de cada turno de voz (`[VOICE-LATENCY]`)            |
 | `JARVIS_TTS_MAX_CHARACTERS`              | `2000`                                                        | Limite do texto da fala                                             |
 | `JARVIS_TTS_STREAMING`                   | `true`                                                        | Sintetiza e envia a fala por frases enquanto o LLM ainda gera      |
+| `JARVIS_VOICE_MAX_TOKENS`                | `512`                                                         | Teto de tokens do LLM no turno de voz                              |
+| `JARVIS_VOICE_PROVIDER`                  | vazio                                                         | Provedor preferido no modo voz (fallback: ordem normal)            |
+| `JARVIS_VOICE_FILLER_ENABLED`            | `true`                                                        | Toca uma frase curta de espera se o primeiro delta demorar        |
+| `JARVIS_VOICE_FILLER_DELAY_MS`           | `900`                                                         | Prazo sem primeiro delta para tocar a frase de espera              |
+| `JARVIS_TTS_CACHE`                       | `true`                                                        | Cacheia a síntese só de frases fixas do sistema                    |
 | `JARVIS_CAPTURE_ENABLED`                 | `true`                                                        | Permite a captura de tela                                           |
 | `JARVIS_CHROMA_PATH`                     | `data/chroma`                                                 | Diretório do VectorStore (não versionado)                           |
 | `JARVIS_MEMORY_DIR`                      | `data/memory`                                                 | Perfil de longo prazo                                               |
@@ -177,6 +182,10 @@ envia `speech_audio` por WebSocket assim que cada frase fica pronta; o navegador
 toca as frases em ordem. O `POST /api/voice/speak` continua como fallback e
 caminho da resposta da Wake Word. `JARVIS_VOICE_LATENCY_LOG=true` loga a
 latência de cada turno; `VITE_JARVIS_LATENCY_LOG=1` loga o TTFA no console.
+O turno de voz usa um prompt de resposta curta e falável e o teto
+`JARVIS_VOICE_MAX_TOKENS`; o turno de texto continua igual.
+`JARVIS_STT_WARMUP=true` pré-carrega o Whisper na subida e
+`CAPTURE_SILENCE_MS` (frontend) encerra a fala após 800 ms de silêncio.
 O botão **CAPTURAR TELA** captura o monitor principal no servidor
 (`POST /api/vision/capture`) e abre direto o editor, sem o seletor de
 compartilhamento do navegador. O editor
