@@ -1,3 +1,4 @@
+/* eslint-disable prettier/prettier */
 // Browser-only: imported dynamically after mount, como o orb atual.
 import * as THREE from "three";
 import type { OrbInput } from "../orb-intensity";
@@ -234,8 +235,9 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
     const pos = new Float32Array(GLYPH_COUNT * 3);
     const seed = new Float32Array(GLYPH_COUNT * 4);
     for (let i = 0; i < GLYPH_COUNT; i++) {
+      // eslint-disable-next-line prettier/prettier
       const angle = Math.random() * Math.PI * 2;
-      const radius = 0.72 + Math.random() * 0.42;
+      const radius = 0.8 + Math.random() * 3;
       const y = -0.55 + Math.random() * 1.7;
       pos.set([Math.cos(angle) * radius, y, Math.sin(angle) * radius], i * 3);
       seed.set(
@@ -269,7 +271,7 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
       varying float vFade;
       void main() {
         vGlyph = aSeed.z;
-        float speed = (1.6 + aSeed.y * 1.8) * uCyclone;
+        float speed = (0.001 + aSeed.y * 1.0) * uCyclone;
         float ang = uTime * speed + aSeed.x * 6.2831;
         float c = cos(ang);
         float s = sin(ang);
@@ -593,9 +595,9 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
     // Balanço leve de cabeça ao falar, no ritmo da voz.
     if (drive.state === "speaking" && !reducedMotion) {
       const hRot = headUniforms.uHeadRot.value;
-      hRot.z += Math.sin(elapsed * 2.1) * 0.045 * (0.35 + voiceSmooth);
-      hRot.x += Math.sin(elapsed * 3.4) * 0.02 * (0.3 + voiceSmooth);
-      hRot.y += Math.sin(elapsed * 1.3) * 0.05 * (0.3 + voiceSmooth);
+      hRot.z += Math.sin(elapsed * 2.0) * 0.025 * (0.35 + voiceSmooth);
+      hRot.x += Math.sin(elapsed * 3.4) * 0.01 * (0.3 + voiceSmooth);
+      hRot.y += Math.sin(elapsed * 1.3) * 0.01 * (0.3 + voiceSmooth);
     }
 
     cycloneSmooth = damp(cycloneSmooth, thinkItOver ? 1 : 0, 2.2, dt);
@@ -605,9 +607,9 @@ export function createAvatar(canvas: HTMLCanvasElement, read: () => OrbInput): (
 
     sonarSmooth = damp(sonarSmooth, drive.state === "listening" ? 1 : 0, 3.0, dt);
     sonarRings.forEach((ring, i) => {
-      const phase = (elapsed * 0.45 + i / 3) % 1;
+      const phase = (elapsed * 0.2 + i / 3) % 1;
       ring.scale.setScalar(0.75 + phase * 0.85);
-      ring.material.opacity = sonarSmooth * (1 - phase) * (0.16 + voiceSmooth * 0.35);
+      ring.material.opacity = sonarSmooth * (1 - phase) * (0.16 + voiceSmooth * 0.9);
       ring.visible = sonarSmooth > 0.02;
     });
 
