@@ -148,6 +148,8 @@ class Settings(BaseSettings):
     wake_word_rms: float = Field(default=0.01, ge=0.0, le=1.0)
     #: Log de diagnóstico da Wake Word: RMS e transcrição de cada janela.
     wake_word_debug: bool = Field(default=False)
+    #: Janelas com a palavra necessárias para ativar (1 = fala única ativa).
+    wake_word_hits: int = Field(default=1, ge=1, le=5)
 
     # Automação (Fase 5). Desligada por padrão.
     automation_enabled: bool = Field(default=False)

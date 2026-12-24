@@ -49,6 +49,7 @@ def _detector(scores: list[float], clock: Relogio | None = None):
         wake_words=["jarvis"],
         provider=ProvedorFalso(scores),
         clock=clock or Relogio(),
+        required_hits=2,
     )
     detector.set_callback(chamadas.append)
     detector.start_listening()
@@ -84,14 +85,19 @@ def test_duas_deteccoes_seguidas_acionam_uma_vez() -> None:
     assert detector.feed([0.0] * 4) is False
     assert detector.feed([0.0] * 4) is True
     assert len(chamadas) == 1
-    assert REQUIRED_HITS == 2
+    assert REQUIRED_HITS == 1
 
 
 def test_deteccao_isolada_nao_aciona() -> None:
-    detector, chamadas = _detector([0.9, 0.1, 0.9])
+    clock = Relogio()
+    detector, chamadas = _detector([0.9, 0.1, 0.9], clock=clock)
 
-    for _ in range(3):
-        detector.feed([0.0] * 4)
+    detector.feed([0.0] * 4)
+    # Passada a tolerância, o acerto parcial expira e não soma com o próximo.
+    clock.agora += 10.0
+    detector.feed([0.0] * 4)
+    clock.agora += 10.0
+    detector.feed([0.0] * 4)
 
     assert chamadas == []
 
@@ -280,19 +286,56 @@ def test_debug_loga_transcricao_da_janela(caplog) -> None:
     assert "não encontrada" in caplog.text
 
 
-def test_debug_loga_acerto_e_sequencia_quebrada(caplog) -> None:
+def test_debug_loga_acerto_e_sequencia_expirada(caplog) -> None:
+    clock = Relogio()
     detector = WakeWordDetector(
         wake_words=["jarvis"],
         provider=ProvedorFalso([1.0, 0.0]),
-        clock=Relogio(),
+        clock=clock,
         debug=True,
+        required_hits=2,
     )
     detector.set_callback(lambda phrase: None)
     detector.start_listening()
 
     with caplog.at_level("INFO"):
         detector.feed([0.0] * 4)
+        clock.agora += 10.0
         detector.feed([0.0] * 4)
 
     assert "[WAKE-DEBUG] acerto 1/2" in caplog.text
-    assert "sequência quebrada" in caplog.text
+    assert "sequência expirada" in caplog.text
+
+
+def test_fala_unica_aciona_com_padrao_de_uma_janela() -> None:
+    chamadas: list[str] = []
+    detector = WakeWordDetector(
+        wake_words=["mike"],
+        provider=ProvedorFalso([1.0]),
+        clock=Relogio(),
+    )
+    detector.set_callback(chamadas.append)
+    detector.start_listening()
+
+    assert detector.feed([0.0] * 4) is True
+    assert chamadas == ["mike"]
+
+
+def test_janela_vazia_nao_zera_acerto_recente() -> None:
+    clock = Relogio()
+    chamadas: list[str] = []
+    detector = WakeWordDetector(
+        wake_words=["mike"],
+        provider=ProvedorFalso([1.0, 0.0, 1.0]),
+        clock=clock,
+        required_hits=2,
+    )
+    detector.set_callback(chamadas.append)
+    detector.start_listening()
+
+    assert detector.feed([0.0] * 4) is False
+    clock.agora += 1.0
+    assert detector.feed([0.0] * 4) is False
+    clock.agora += 1.0
+    assert detector.feed([0.0] * 4) is True
+    assert chamadas == ["mike"]

@@ -4,7 +4,9 @@ O detector não faz detecção acústica própria. Ele recebe janelas de áudio 
 pede uma confiança ao provedor configurado. O provedor padrão transcreve a
 janela com o STT do projeto e compara o texto com as palavras de ativação.
 
-A detecção exige duas janelas seguidas acima do limiar. Um cooldown impede
+Por padrão uma janela acima do limiar já aciona (configurável). Quando
+mais de uma é exigida, um acerto recente sobrevive a janelas vazias por
+alguns segundos em vez de ser zerado na hora. Um cooldown impede
 acionamentos repetidos. Nenhuma dependência nova é necessária.
 """
 
@@ -25,8 +27,12 @@ from .utterance import pcm16_to_wav
 
 logger = logging.getLogger(__name__)
 
-#: Janelas seguidas acima do limiar para acionar o assistente.
-REQUIRED_HITS = 2
+#: Janelas acima do limiar para acionar o assistente.
+#: Uma só: a sobreposição das janelas já dá a segunda chance, e exigir
+#: duas fazia a fala única cair no 1/2 (diagnóstico de 2026-12-24).
+REQUIRED_HITS = 1
+#: Tempo que um acerto parcial sobrevive a janelas sem a palavra.
+HIT_GRACE_SECONDS = 4.0
 #: Tempo mínimo entre dois acionamentos, em segundos.
 DEFAULT_COOLDOWN_SECONDS = 3.0
 #: Janelas pendentes na fila antes de descartar as mais novas.
@@ -158,6 +164,7 @@ class WakeWordDetector:
         self._callback: Optional[Callable[[str], None]] = None
         self._is_listening = False
         self._hits = 0
+        self._last_hit_at: float | None = None
         self._last_trigger: float | None = None
         self._assistant_speaking = False
         self._queue: queue.Queue[object] = queue.Queue()
@@ -329,13 +336,29 @@ class WakeWordDetector:
         if self._is_stale(generation, token):
             return False
         if score < self.threshold:
-            if self.debug and self._hits:
-                logger.info(
-                    "[WAKE-DEBUG] sequência quebrada: %d/%d acertos zerados",
-                    self._hits,
-                    self.required_hits,
-                )
+            if self._hits and self._last_hit_at is not None:
+                age = self._clock() - self._last_hit_at
+                if age <= HIT_GRACE_SECONDS:
+                    if self.debug:
+                        logger.info(
+                            "[WAKE-DEBUG] janela sem a palavra; acerto "
+                            "%d/%d mantido (%.1f s de %.1f s de tolerância)",
+                            self._hits,
+                            self.required_hits,
+                            age,
+                            HIT_GRACE_SECONDS,
+                        )
+                    return False
+                if self.debug:
+                    logger.info(
+                        "[WAKE-DEBUG] sequência expirada: %d/%d acertos "
+                        "zerados após %.1f s",
+                        self._hits,
+                        self.required_hits,
+                        age,
+                    )
             self._hits = 0
+            self._last_hit_at = None
             return False
         return self._register_hit(
             self.wake_words[0], generation=generation, token=token
@@ -351,6 +374,7 @@ class WakeWordDetector:
         if self._is_stale(generation, token):
             return False
         self._hits += 1
+        self._last_hit_at = self._clock()
         if self.debug:
             logger.info(
                 "[WAKE-DEBUG] acerto %d/%d janelas seguidas",

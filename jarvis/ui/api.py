@@ -84,6 +84,7 @@ def _create_wake_word(settings: Settings, stt: Any | None = None) -> Any | None:
             wake_words=[settings.wake_word_phrase],
             stt=stt,
             debug=settings.wake_word_debug,
+            required_hits=settings.wake_word_hits,
         )
         detector.set_callback(lambda phrase: logger.info("Wake word detectada: %s", phrase))
         if settings.wake_word_enabled:
