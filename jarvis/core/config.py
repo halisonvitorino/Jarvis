@@ -132,6 +132,12 @@ class Settings(BaseSettings):
     stt_model_size: str = Field(default="base")
     stt_language: str = Field(default="pt")
     stt_timeout_seconds: float = Field(default=30.0, gt=0)
+    #: Pré-carrega o Whisper em segundo plano na subida do servidor.
+    stt_warmup: bool = Field(default=True)
+    #: Largura de busca do Whisper (maior = mais lento e um pouco mais preciso).
+    stt_beam_size: int = Field(default=5, ge=1, le=10)
+    #: Threads de CPU do Whisper. 0 usa o padrão da biblioteca.
+    stt_cpu_threads: int = Field(default=0, ge=0)
     tts_max_characters: int = Field(default=2000, gt=0)
     capture_enabled: bool = Field(default=True)
     #: Log de latência por turno de voz (Fase 0 do plano de latência).

@@ -101,6 +101,18 @@ def _create_wake_word(settings: Settings, stt: Any | None = None) -> Any | None:
     return detector
 
 
+def _warm_up_stt(stt: Any) -> None:
+    """Carrega o modelo de fala em segundo plano. Falha não derruba o app."""
+    load_model = getattr(stt, "load_model", None)
+    if not callable(load_model):
+        return
+    try:
+        load_model()
+        logger.info("STT pré-carregado em segundo plano")
+    except Exception as exc:  # noqa: BLE001 - voz é opcional
+        logger.warning("Não foi possível pré-carregar o STT (%s).", type(exc).__name__)
+
+
 def _warm_up_memory(memory_manager: Any, model_name: str) -> None:
     """Carrega o modelo de embeddings e sincroniza o índice fora do turno."""
     if not warm_up_embeddings(model_name):
@@ -160,6 +172,16 @@ def create_app(
         if tts is None and load_tts:
             tts = _load_project_tts()
 
+        # Testes usam ``load_tts=False`` como modo hermético; a voz só é
+        # pré-carregada quando o app sobe com voz habilitada.
+        if resolved.stt_warmup and (load_tts or stt is not None):
+            Thread(
+                target=_warm_up_stt,
+                args=(speech_to_text,),
+                name="jarvis-stt-warmup",
+                daemon=True,
+            ).start()
+
         detector = _create_wake_word(resolved, speech_to_text)
         application.state.wake_word = detector
 
@@ -198,6 +220,8 @@ def create_app(
         model_size=resolved.stt_model_size,
         language=resolved.stt_language or None,
         timeout_seconds=resolved.stt_timeout_seconds,
+        beam_size=resolved.stt_beam_size,
+        cpu_threads=resolved.stt_cpu_threads,
     )
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

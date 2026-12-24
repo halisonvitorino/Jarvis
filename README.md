@@ -117,6 +117,9 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_STT_MODEL_SIZE`                  | `base`                                                        | Tamanho do modelo de fala (Whisper)                                 |
 | `JARVIS_STT_LANGUAGE`                    | `pt`                                                          | Idioma da fala.                                                     |
 | `JARVIS_STT_TIMEOUT`                     | `30`                                                          | Prazo de uma transcrição, em segundos                               |
+| `JARVIS_STT_WARMUP`                      | `true`                                                        | Pré-carrega o Whisper na subida do servidor (falha não derruba o app) |
+| `JARVIS_STT_BEAM_SIZE`                   | `5`                                                           | Largura de busca do Whisper (1 é mais rápido em comandos curtos)    |
+| `JARVIS_STT_CPU_THREADS`                 | `0`                                                           | Threads de CPU do Whisper (0 = padrão da biblioteca)                |
 | `JARVIS_VOICE_LATENCY_LOG`               | `false`                                                       | Loga a latência de cada turno de voz (`[VOICE-LATENCY]`)            |
 | `JARVIS_TTS_MAX_CHARACTERS`              | `2000`                                                        | Limite do texto da fala                                             |
 | `JARVIS_CAPTURE_ENABLED`                 | `true`                                                        | Permite a captura de tela                                           |

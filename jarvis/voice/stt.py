@@ -66,6 +66,8 @@ class SpeechToText:
         language: Optional[str] = None,
         compute_type: str = "int8",
         timeout_seconds: float = 30.0,
+        beam_size: int = 5,
+        cpu_threads: int = 0,
     ) -> None:
         """Inicializa o motor de STT.
 
@@ -75,11 +77,15 @@ class SpeechToText:
                 detecção automática.
             compute_type: Tipo de computação (``int8`` para CPU).
             timeout_seconds: Prazo por transcrição.
+            beam_size: Largura de busca da transcrição (padrão da biblioteca).
+            cpu_threads: Threads de CPU. 0 usa o padrão da biblioteca.
         """
         self.model_size = model_size
         self.language = language
         self.compute_type = compute_type
         self.timeout_seconds = timeout_seconds
+        self.beam_size = beam_size
+        self.cpu_threads = cpu_threads
         self._model = None
         self._is_loaded = False
         self._is_loading = False
@@ -116,10 +122,12 @@ class SpeechToText:
             try:
                 from faster_whisper import WhisperModel
 
-                self._model = WhisperModel(
-                    self.model_size,
-                    compute_type=self.compute_type,
-                )
+                model_kwargs: dict[str, Any] = {
+                    "compute_type": self.compute_type,
+                }
+                if self.cpu_threads > 0:
+                    model_kwargs["cpu_threads"] = self.cpu_threads
+                self._model = WhisperModel(self.model_size, **model_kwargs)
                 self._is_loaded = True
                 logger.info("Modelo STT carregado: %s", self.model_size)
             except ImportError as exc:
@@ -170,6 +178,7 @@ class SpeechToText:
                 audio_path,
                 language=self.language,
                 vad_filter=True,
+                beam_size=self.beam_size,
             )
             text = " ".join(segment.text for segment in segments)
             logger.debug("Transcrição concluída: %s", text[:100] if text else "")
@@ -222,6 +231,7 @@ class SpeechToText:
                 language=self.language,
                 vad_filter=True,
                 initial_prompt=initial_prompt,
+                beam_size=self.beam_size,
             )
             text = " ".join(segment.text for segment in segments)
             logger.debug(

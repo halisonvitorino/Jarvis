@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CAPTURE_CHUNK_SAMPLES,
   CAPTURE_RATE,
+  CAPTURE_SILENCE_MS,
   WAKE_CHUNK_SAMPLES,
   resample,
   startCapture,
@@ -127,6 +128,33 @@ describe("startCapture", () => {
     expect(aviso).toHaveBeenCalledTimes(1);
     expect(parar).toHaveBeenCalledTimes(1);
     expect(contexto.fechado).toBe(1);
+  });
+
+  it("usa 800 ms de silêncio por padrão", async () => {
+    expect(CAPTURE_SILENCE_MS).toBe(800);
+    const aviso = vi.fn();
+    const contexto = new ContextoFalso();
+    const agora = vi.spyOn(Date, "now");
+    agora.mockReturnValue(1000);
+    const resultado = await startCapture({
+      media: microfone(),
+      sink: vi.fn(),
+      context: contexto,
+      onAutoStop: aviso,
+    });
+
+    expect(resultado.ok).toBe(true);
+    if (!resultado.ok) return;
+
+    contexto.entregar(bloco(0.5));
+    agora.mockReturnValue(1799);
+    contexto.entregar(bloco(0));
+    expect(aviso).not.toHaveBeenCalled();
+
+    agora.mockReturnValue(1800);
+    contexto.entregar(bloco(0));
+    expect(aviso).toHaveBeenCalledTimes(1);
+    agora.mockRestore();
   });
 
   it("não encerra a captura quando o silêncio vem antes da fala", async () => {

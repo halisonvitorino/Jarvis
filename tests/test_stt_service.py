@@ -32,13 +32,17 @@ class _CountingModel:
 
     construcoes = 0
     segmentos: list[object] = []
+    model_kwargs: dict[str, object] = {}
+    transcribe_kwargs: dict[str, object] = {}
 
     def __init__(self, *args, **kwargs) -> None:
         type(self).construcoes += 1
+        type(self).model_kwargs = dict(kwargs)
 
     def transcribe(  # noqa: ANN001
-        self, audio, language=None, vad_filter=True, initial_prompt=None
+        self, audio, language=None, vad_filter=True, initial_prompt=None, beam_size=None
     ):
+        type(self).transcribe_kwargs = {"beam_size": beam_size}
         return iter(type(self).segmentos), None
 
 
@@ -152,3 +156,71 @@ def test_transcricao_de_bytes_diferente_de_16k(monkeypatch) -> None:
     texto = SpeechToText().transcribe_from_bytes(make_wav(0.05, rate=48000), 48000)
 
     assert texto == "olá"
+
+
+def test_beam_size_e_cpu_threads_sao_repassados(monkeypatch) -> None:
+    from voice_fakes import make_wav
+
+    _CountingModel.segmentos = [_Segment()]
+    _instalar_whisper(monkeypatch, _CountingModel)
+
+    stt = SpeechToText(beam_size=1, cpu_threads=2)
+    stt.transcribe_from_bytes(make_wav(0.05))
+    stt.transcribe_from_bytes(make_wav(0.05))
+
+    assert _CountingModel.model_kwargs.get("cpu_threads") == 2
+    assert _CountingModel.transcribe_kwargs.get("beam_size") == 1
+
+
+def test_padrao_cpu_threads_omite_kwarg(monkeypatch) -> None:
+    _CountingModel.segmentos = [_Segment()]
+    _instalar_whisper(monkeypatch, _CountingModel)
+
+    SpeechToText().load_model()
+
+    assert "cpu_threads" not in _CountingModel.model_kwargs
+
+
+def test_app_repassa_configuracoes_do_stt(monkeypatch) -> None:
+    from jarvis.core.config import load_settings
+    from jarvis.ui import api as api_module
+
+    capturado: dict[str, object] = {}
+
+    class _Captura:
+        def __init__(self, **kwargs) -> None:
+            capturado.update(kwargs)
+
+        def transcribe_from_bytes(self, *args, **kwargs) -> str:  # noqa: ANN002, ANN003
+            return ""
+
+    monkeypatch.setattr(api_module, "SpeechToText", _Captura)
+    settings = load_settings(
+        _env_file=None, stt_beam_size=1, stt_cpu_threads=3, stt_warmup=False
+    )
+    api_module.create_app(manager=FakeChatManager(), settings=settings, load_tts=False)
+
+    assert capturado["beam_size"] == 1
+    assert capturado["cpu_threads"] == 3
+
+
+def test_warmup_do_stt_carrega_o_modelo_e_nao_derruba_o_app() -> None:
+    import threading
+
+    from jarvis.ui.api import _warm_up_stt
+
+    carregado = threading.Event()
+
+    class _WarmSTT:
+        def load_model(self) -> None:
+            carregado.set()
+
+    _warm_up_stt(_WarmSTT())
+    assert carregado.is_set()
+
+    class _BrokenSTT:
+        def load_model(self) -> None:
+            raise RuntimeError("falha")
+
+    _warm_up_stt(_BrokenSTT())
+    _warm_up_stt(object())

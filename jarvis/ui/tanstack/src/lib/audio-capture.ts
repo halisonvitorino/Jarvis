@@ -15,8 +15,13 @@ export const CAPTURE_RATE = 16000;
 export const CAPTURE_CHUNK_MS = 250;
 /** Quantidade de amostras por bloco. */
 export const CAPTURE_CHUNK_SAMPLES = (CAPTURE_RATE * CAPTURE_CHUNK_MS) / 1000;
-/** Tempo de silêncio que encerra a fala, em milissegundos. */
-export const CAPTURE_SILENCE_MS = 1200;
+/**
+ * Tempo de silêncio que encerra a fala, em milissegundos.
+ *
+ * Trade-off: 800 ms corta a latência em 400 ms, mas uma pausa natural maior
+ * que isso no meio da frase encerra o comando. Não baixar de 700 ms sem VAD.
+ */
+export const CAPTURE_SILENCE_MS = 800;
 /** Nível de RMS que conta como fala. */
 export const CAPTURE_SPEECH_RMS = 0.02;
 /** Limite de uma fala, em milissegundos. Fica abaixo do limite do servidor. */
