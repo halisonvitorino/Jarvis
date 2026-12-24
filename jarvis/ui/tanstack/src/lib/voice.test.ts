@@ -4,7 +4,9 @@ import {
   containsWakePhrase,
   createRecognition,
   createWakeRecognition,
+  enqueueSpeech,
   ensureMicrophoneAccess,
+  hasPendingSpeech,
   isRecognitionSupported,
   isSpeechSupported,
   micErrorMessage,
@@ -295,5 +297,81 @@ describe("playSpeech", () => {
 
     expect(onPlay).not.toHaveBeenCalled();
     expect(onEnded).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("fila de fala em streaming", () => {
+  class FilaAudio {
+    static instancias: FilaAudio[] = [];
+    onplay: (() => void) | null = null;
+    onended: (() => void) | null = null;
+    pausado = false;
+    constructor(public src: string) {
+      FilaAudio.instancias.push(this);
+    }
+    play() {}
+    pause() {
+      this.pausado = true;
+    }
+  }
+
+  it("toca em ordem e puxa o próximo no onended", () => {
+    FilaAudio.instancias = [];
+    const win: AudioWindowLike = { Audio: FilaAudio };
+    const fim1 = vi.fn();
+    const fim2 = vi.fn();
+
+    expect(enqueueSpeech(win, { url: "blob:1", onEnded: fim1 })).toBe(true);
+    expect(enqueueSpeech(win, { url: "blob:2", onEnded: fim2 })).toBe(true);
+
+    expect(FilaAudio.instancias.map((a) => a.src)).toEqual(["blob:1"]);
+    expect(hasPendingSpeech()).toBe(true);
+
+    FilaAudio.instancias[0]?.onended?.();
+
+    expect(fim1).toHaveBeenCalledTimes(1);
+    expect(FilaAudio.instancias.map((a) => a.src)).toEqual(["blob:1", "blob:2"]);
+
+    FilaAudio.instancias[1]?.onended?.();
+
+    expect(fim2).toHaveBeenCalledTimes(1);
+    expect(hasPendingSpeech()).toBe(false);
+  });
+
+  it("stopSpeaking limpa a fila inteira e não toca o pendente", () => {
+    FilaAudio.instancias = [];
+    const win: AudioWindowLike = { Audio: FilaAudio };
+    const descartado = vi.fn();
+
+    enqueueSpeech(win, { url: "blob:1" });
+    enqueueSpeech(win, { url: "blob:2", onDiscard: descartado });
+    stopSpeaking(win);
+
+    expect(FilaAudio.instancias[0]?.pausado).toBe(true);
+    expect(FilaAudio.instancias.length).toBe(1);
+    expect(descartado).toHaveBeenCalledTimes(1);
+    expect(hasPendingSpeech()).toBe(false);
+  });
+
+  it("pula para a próxima frase quando play() rejeita", async () => {
+    FilaAudio.instancias = [];
+    const rejeitando = vi.fn();
+    class AudioComFalha extends FilaAudio {
+      override play() {
+        rejeitando(this.src);
+        return Promise.reject(new Error("NotAllowedError")) as unknown as void;
+      }
+    }
+    const win: AudioWindowLike = {
+      Audio: AudioComFalha as unknown as new (src: string) => FilaAudio,
+    };
+    const fim = vi.fn();
+
+    enqueueSpeech(win, { url: "blob:1" });
+    enqueueSpeech(win, { url: "blob:2", onEnded: fim });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(rejeitando.mock.calls.map((c) => c[0])).toEqual(["blob:1", "blob:2"]);
+    expect(fim).toHaveBeenCalledTimes(1);
   });
 });

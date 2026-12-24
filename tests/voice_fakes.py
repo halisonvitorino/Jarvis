@@ -34,6 +34,7 @@ class FakeChatManager:
     def __init__(self, response: str = "Olá, mundo") -> None:
         self.response = response
         self.chat_recebido: list[tuple[str, str]] = []
+        self.voice_modes: list[bool] = []
         self.criadas = 0
 
     def list_sessions(self) -> list[Any]:
@@ -48,8 +49,9 @@ class FakeChatManager:
         self.criadas += 1
         return FakeSession(f"nova-{self.criadas}", title)
 
-    def chat_stream(self, session_id: str, message: str):
+    def chat_stream(self, session_id: str, message: str, voice_mode: bool = False):
         self.chat_recebido.append((session_id, message))
+        self.voice_modes.append(voice_mode)
         yield {"type": "delta", "text": self.response}
         yield {
             "type": "done",

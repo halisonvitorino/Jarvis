@@ -71,38 +71,51 @@ Nenhum arquivo de áudio vai para `data/`.
 | `type`       | Campos                                                                                       | Endpoint    |
 | ------------ | -------------------------------------------------------------------------------------------- | ----------- |
 | `hello`      | `protocol` (int)                                                                              | ambos       |
-| `state`      | `value`: `idle` \| `listening` \| `thinking` \| `speaking`; `session_id` no `thinking`          | `/ws/chat`  |
+| `state`      | `value`: `idle` \| `listening` \| `thinking` \| `speaking`; `session_id` no `thinking`; `turn_id` (opcional) e `stream_tts: true` no `thinking` quando o TTS em streaming está ativo | `/ws/chat`  |
 | `transcript` | `text`, `client_id` (eco)                                                                      | `/ws/chat`  |
 | `caption`    | `text` (acumulado), `final` (bool)                                                              | `/ws/chat`  |
 | `audio`       | `rms` (0..1), `bands` (array 0..1), `pitch` (Hz, opcional); em `/ws/voice` também `speaking`, `thinking` | ambos |
+| `speech_audio` | `turn_id`, `seq` (int), `data` (base64 de WAV), `final` (bool; hoje sempre `false`)             | `/ws/chat`  |
 | `wake`        | `phrase` (palavra detectada)                                                                  | `/ws/voice` |
 | `error`       | `code`, `message`                                                                              | ambos       |
 | `pong`        | —                                                                                              | ambos       |
 
 ### 4.1 Streaming de resposta (C-006)
 
-O turno segue esta ordem exata em `/ws/chat`:
+O turno segue esta ordem em `/ws/chat`:
 
 ```
-state      { value: "thinking" }
+state      { value: "thinking", session_id, turn_id, stream_tts: true }
 transcript { text, client_id }
 caption    { text: "<delta 1>",          final: false }
 caption    { text: "<delta 1><delta 2>", final: false }
 ...
+speech_audio { turn_id, seq: 0, data: "<WAV base64>", final: false }   (frase 1)
+state      { value: "speaking", turn_id }
+audio      { rms, bands }     (quadros reais do mesmo WAV da frase)
+...
 caption    { text: "<resposta completa>", final: true }
-state      { value: "speaking" }
-audio      { rms, bands }     (quadros reais do WAV sintetizado)
-state      { value: "idle" }
+state      { value: "idle", turn_id }
 audio      { rms: 0, bands: [] }
 ```
 
 `caption` com `final: false` é atualização incremental. `caption` com
-`final: true` fecha o turno.
+`final: true` fecha o turno. Com `JARVIS_TTS_STREAMING=true` (padrão), as
+frases são sintetizadas em ordem e `speech_audio`/`audio` podem chegar antes
+do `caption` final; `seq` cresce por turno e `turn_id` identifica o turno.
+O cliente ignora `speech_audio` de turnos cancelados e limpa a fila no
+`stopSpeaking`. Com a flag desligada, o servidor não envia `speech_audio` nem
+`stream_tts` e segue a ordem antiga (`caption` final, `speaking`, quadros
+`audio`, `idle`).
 
 ### 4.2 Fala do turno no navegador (D-003)
 
-O servidor **não** toca áudio. O cliente pede o WAV em
-`POST /api/voice/speak`. O envelope `audio` da fala vem do WAV real.
+O servidor **não** toca áudio. Com o TTS em streaming, cada `speech_audio`
+traz o WAV de uma frase; o cliente enfileira e toca em ordem. O envelope
+`audio` vem do mesmo WAV (nenhuma síntese é repetida). Sem `speech_audio`,
+quando o turno termina em `idle`, o cliente usa `POST /api/voice/speak`
+como fallback e, se falhar, a voz do navegador. A resposta da Wake Word
+("Sim, Halison?") continua por `POST /api/voice/speak`.
 
 Sem áudio, o envelope tem `rms: 0` e `bands: []`. A esfera fica em repouso.
 

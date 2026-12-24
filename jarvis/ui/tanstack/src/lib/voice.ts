@@ -175,9 +175,7 @@ export function createRecognition(
 }
 
 /** Reconhecedor contínuo para a Wake Word no navegador (ou `null` sem API). */
-export function createWakeRecognition(
-  win: VoiceWindowLike | undefined,
-): RecognitionLike | null {
+export function createWakeRecognition(win: VoiceWindowLike | undefined): RecognitionLike | null {
   return createRecognition(win, true);
 }
 
@@ -287,12 +285,80 @@ export type AudioWindowLike = VoiceWindowLike & {
 export type SpeechHandlers = { onPlay?: () => void; onEnded?: () => void };
 
 let currentAudio: AudioLike | null = null;
+let currentDiscard: (() => void) | null = null;
+
+/** Item da fila de fala em streaming (uma frase do servidor). */
+export type QueuedSpeech = {
+  url: string;
+  turnId?: string;
+  onPlay?: () => void;
+  onEnded?: () => void;
+  /** Chamado quando o item é descartado sem tocar (fila limpa). */
+  onDiscard?: () => void;
+};
+
+let queuedSpeech: QueuedSpeech[] = [];
+let playingQueuedSpeech = false;
+
+/** Há fala enfileirada ou tocando na fila de streaming? */
+export function hasPendingSpeech(): boolean {
+  return playingQueuedSpeech || queuedSpeech.length > 0;
+}
+
+/**
+ * Enfileira um WAV para tocar em ordem (TTS por frases em streaming).
+ *
+ * Devolve `false` quando o navegador não tem o construtor `Audio` ou a URL
+ * está vazia. A fila toca um item por vez; `onended` puxa o próximo.
+ */
+export function enqueueSpeech(win: AudioWindowLike | undefined, item: QueuedSpeech): boolean {
+  if (!win?.Audio || !item.url) return false;
+  queuedSpeech.push(item);
+  if (!playingQueuedSpeech) playNextQueued(win);
+  return true;
+}
+
+function playNextQueued(win: AudioWindowLike | undefined): void {
+  const AudioCtor = win?.Audio;
+  const item = queuedSpeech.shift();
+  if (!AudioCtor || !item) {
+    playingQueuedSpeech = false;
+    return;
+  }
+  playingQueuedSpeech = true;
+  const audio = new AudioCtor(item.url);
+  currentAudio = audio;
+  currentDiscard = item.onDiscard ?? null;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (currentAudio === audio) currentAudio = null;
+    currentDiscard = null;
+    if (queuedSpeech.length === 0) {
+      playingQueuedSpeech = false;
+      item.onEnded?.();
+      return;
+    }
+    item.onEnded?.();
+    playNextQueued(win);
+  };
+  audio.onplay = () => item.onPlay?.();
+  audio.onended = () => finish();
+  const started = audio.play();
+  if (started && typeof started.then === "function") {
+    started.catch(() => {
+      // Falha ao tocar: pula para a próxima frase em vez de travar a fila.
+      finish();
+    });
+  }
+}
 
 /**
  * Toca o WAV recebido do servidor com um `HTMLAudioElement`.
  *
  * Devolve `false` quando o navegador não tem o construtor `Audio` ou a URL
- * está vazia. A fala anterior é interrompida antes da nova.
+ * está vazia. A fala anterior (e a fila inteira) é interrompida antes da nova.
  */
 export function playSpeech(
   win: AudioWindowLike | undefined,
@@ -305,6 +371,7 @@ export function playSpeech(
   stopSpeaking(win);
   const audio = new AudioCtor(url);
   currentAudio = audio;
+  currentDiscard = null;
   audio.onplay = () => handlers.onPlay?.();
   audio.onended = () => {
     if (currentAudio === audio) currentAudio = null;
@@ -322,10 +389,17 @@ export function playSpeech(
   return true;
 }
 
-/** Interrompe qualquer fala em andamento (voz do navegador ou WAV). */
+/** Interrompe qualquer fala em andamento (voz do navegador ou WAV) e limpa a fila. */
 export function stopSpeaking(win: VoiceWindowLike | undefined): void {
   win?.speechSynthesis?.cancel();
   const audio = currentAudio;
   currentAudio = null;
   audio?.pause();
+  const discardCurrent = currentDiscard;
+  currentDiscard = null;
+  discardCurrent?.();
+  const pending = queuedSpeech;
+  queuedSpeech = [];
+  playingQueuedSpeech = false;
+  for (const item of pending) item.onDiscard?.();
 }

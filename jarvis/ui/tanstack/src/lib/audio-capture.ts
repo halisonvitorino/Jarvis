@@ -39,9 +39,7 @@ export type CaptureSink = (message: CaptureMessage) => void;
 /** Nó de áudio que entrega as amostras do microfone. */
 export type ScriptProcessorLike = {
   onaudioprocess:
-    | ((event: {
-        inputBuffer: { getChannelData: (channel: number) => Float32Array };
-      }) => void)
+    | ((event: { inputBuffer: { getChannelData: (channel: number) => Float32Array } }) => void)
     | null;
   connect: (node: unknown) => void;
   disconnect: () => void;
@@ -55,11 +53,7 @@ export type AudioContextLike = {
     connect: (node: unknown) => void;
     disconnect?: () => void;
   };
-  createScriptProcessor: (
-    size: number,
-    input: number,
-    output: number,
-  ) => ScriptProcessorLike;
+  createScriptProcessor: (size: number, input: number, output: number) => ScriptProcessorLike;
   close?: () => Promise<void>;
 };
 
@@ -88,9 +82,7 @@ export type Capture = {
 };
 
 /** Resultado de `startCapture`. */
-export type StartCaptureResult =
-  | { ok: true; capture: Capture }
-  | { ok: false; message: string };
+export type StartCaptureResult = { ok: true; capture: Capture } | { ok: false; message: string };
 
 /** Opções da pré-escuta da Wake Word. */
 export type WakeCaptureOptions = {
@@ -139,11 +131,7 @@ function toBase64(pcm: Int16Array): string {
  *
  * O `AudioContext` entrega a taxa do aparelho (44,1 ou 48 kHz).
  */
-export function resample(
-  samples: Float32Array,
-  from: number,
-  to: number,
-): Float32Array {
+export function resample(samples: Float32Array, from: number, to: number): Float32Array {
   if (from === to || samples.length === 0) return samples;
   const size = Math.max(1, Math.round((samples.length * to) / from));
   const out = new Float32Array(size);
@@ -192,8 +180,7 @@ async function openAudio(options: AudioOpenOptions): Promise<OpenAudioResult> {
     options.contextCtor ??
     (typeof window === "undefined"
       ? undefined
-      : ((window as unknown as { AudioContext?: new () => AudioContextLike })
-          .AudioContext ??
+      : ((window as unknown as { AudioContext?: new () => AudioContextLike }).AudioContext ??
         (window as unknown as { webkitAudioContext?: new () => AudioContextLike })
           .webkitAudioContext));
 
@@ -217,7 +204,10 @@ function connectProcessor(
   context: AudioContextLike,
   stream: Awaited<ReturnType<MediaDevicesLike["getUserMedia"]>>,
   flush: (samples: Float32Array) => void,
-): { source: { connect: (node: unknown) => void; disconnect?: () => void }; processor: ScriptProcessorLike } | null {
+): {
+  source: { connect: (node: unknown) => void; disconnect?: () => void };
+  processor: ScriptProcessorLike;
+} | null {
   try {
     const source = context.createMediaStreamSource(stream);
     const processor = context.createScriptProcessor(4096, 1, 1);
@@ -242,9 +232,7 @@ function connectProcessor(
  * Devolve `{ ok: false, message }` quando o microfone não abre ou quando o
  * navegador não tem `AudioContext`. Nunca cria a captura sem permissão.
  */
-export async function startCapture(
-  options: CaptureOptions,
-): Promise<StartCaptureResult> {
+export async function startCapture(options: CaptureOptions): Promise<StartCaptureResult> {
   const { sink } = options;
   const opened = await openAudio(options);
   if (!opened.ok) return opened;
@@ -258,8 +246,7 @@ export async function startCapture(
   let seq = 0;
   let stopped = false;
   let lastVoiceAt: number | null = null;
-  let source: { connect: (node: unknown) => void; disconnect?: () => void } | null =
-    null;
+  let source: { connect: (node: unknown) => void; disconnect?: () => void } | null = null;
   let processor: ScriptProcessorLike | null = null;
 
   const emit = () => {
@@ -340,9 +327,7 @@ export async function startCapture(
  * O áudio só vai para a memória do servidor; nada fica em disco. A captura
  * termina quando `stop` ou `abort` é chamado.
  */
-export async function startWakeCapture(
-  options: WakeCaptureOptions,
-): Promise<StartCaptureResult> {
+export async function startWakeCapture(options: WakeCaptureOptions): Promise<StartCaptureResult> {
   const { sink } = options;
   const opened = await openAudio(options);
   if (!opened.ok) return opened;

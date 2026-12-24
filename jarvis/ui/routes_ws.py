@@ -15,6 +15,9 @@ import base64
 import binascii
 import functools
 import math
+import queue as std_queue
+import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from typing import Any, Awaitable, Callable
@@ -34,6 +37,7 @@ from jarvis.ui.ws_protocol import (
     parse_client_message,
 )
 from jarvis.voice.latency import LatencyTrace
+from jarvis.voice.sentence_splitter import SentenceSplitter
 from jarvis.voice.stt import SpeechToText, STTError, STTUnavailableError
 from jarvis.voice.utterance import UtteranceBuffer, UtteranceError
 
@@ -63,9 +67,13 @@ def build_ws_router(
     wake_min_rms: float = DEFAULT_WAKE_MIN_RMS,
     wake_debug: bool = False,
     voice_latency_log: bool = False,
+    tts_streaming: bool = True,
+    get_voice_fillers: Callable[[], Any] | None = None,
+    voice_filler_delay_ms: int = 900,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
+    filler_provider = get_voice_fillers or (lambda: None)
     # STT e TTS usam o pool de voz para não competir com o chat (Q-03).
     voice_worker = voice_executor or executor
     wake_provider = get_wake_word or (lambda: None)
@@ -245,6 +253,8 @@ def build_ws_router(
             *,
             thinking_sent: bool = False,
             trace: LatencyTrace | None = None,
+            voice_mode: bool = False,
+            turn_id: str | None = None,
         ) -> None:
             nonlocal active_turn, active_cancel
             cancel = asyncio.Event()
@@ -262,6 +272,11 @@ def build_ws_router(
                     worker=voice_worker,
                     cancel=cancel,
                     trace=trace,
+                    tts_streaming=tts_streaming,
+                    voice_mode=voice_mode,
+                    fillers=filler_provider(),
+                    filler_delay_ms=voice_filler_delay_ms,
+                    turn_id=turn_id or uuid.uuid4().hex[:12],
                 )
             )
 
@@ -375,7 +390,7 @@ def build_ws_router(
                         await send("audio", rms=0, bands=[])
                         continue
                     await stop_active_turn()
-                    start_turn(text, session_id, trace=trace)
+                    start_turn(text, session_id, trace=trace, voice_mode=True)
                     continue
 
                 if message_type != "user_text":
@@ -403,12 +418,26 @@ def build_ws_router(
                 # Um texto novo também interrompe a fala em andamento.
                 await stop_active_turn()
                 client_id = message.get("client_id")
-                await send("state", value="thinking", session_id=session_id)
+                turn_id = uuid.uuid4().hex[:12]
+                thinking_payload: dict[str, Any] = {
+                    "value": "thinking",
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                }
+                if tts_streaming:
+                    thinking_payload["stream_tts"] = True
+                await send("state", **thinking_payload)
                 transcript_payload = {"text": text, "client_id": client_id}
                 if message.get("request_id"):
                     transcript_payload["request_id"] = message["request_id"]
                 await send("transcript", **transcript_payload)
-                start_turn(text, session_id, thinking_sent=True)
+                start_turn(
+                    text,
+                    session_id,
+                    thinking_sent=True,
+                    turn_id=turn_id,
+                    voice_mode=False,
+                )
 
         except WebSocketDisconnect:
             pass
@@ -619,8 +648,17 @@ async def _run_turn(
     worker: ThreadPoolExecutor | None = None,
     cancel: asyncio.Event | None = None,
     trace: LatencyTrace | None = None,
+    tts_streaming: bool = False,
+    voice_mode: bool = False,
+    fillers: Any = None,
+    filler_delay_ms: int = 900,
+    turn_id: str | None = None,
 ) -> bool:
     """Executa o turno e envia a sequência de estados.
+
+    Com ``tts_streaming``, cada frase completa do stream entra numa fila e é
+    sintetizada e enviada enquanto o LLM ainda gera o resto. Sem a flag, o
+    caminho antigo (síntese da resposta inteira) é mantido inteiro.
 
     Returns:
         ``True`` quando o turno terminou. ``False`` quando a interrupção por
@@ -631,7 +669,45 @@ async def _run_turn(
         return True
 
     if not thinking_sent:
-        await send("state", value="thinking", session_id=session_id)
+        thinking_payload: dict[str, Any] = {
+            "value": "thinking",
+            "session_id": session_id,
+        }
+        if turn_id:
+            thinking_payload["turn_id"] = turn_id
+        if tts_streaming:
+            thinking_payload["stream_tts"] = True
+        await send("state", **thinking_payload)
+
+    pipeline: _StreamingSpeech | None = None
+    if (
+        tts_streaming
+        and tts is not None
+        and callable(getattr(tts, "synthesize_bytes", None))
+    ):
+        pipeline = _StreamingSpeech(
+            send,
+            tts,
+            worker or executor,
+            turn_id=turn_id or "",
+            wake_word=wake_word,
+            cancel=cancel,
+            trace=trace,
+        )
+    first_delta = asyncio.Event()
+    filler_task: asyncio.Task[None] | None = None
+    if pipeline is not None:
+        pipeline.start()
+        if fillers is not None:
+            filler_task = asyncio.create_task(
+                _play_filler_after(
+                    pipeline,
+                    fillers,
+                    first_delta,
+                    filler_delay_ms,
+                    cancel,
+                )
+            )
 
     try:
         try:
@@ -642,25 +718,53 @@ async def _run_turn(
                 session_id,
                 text,
                 trace=trace,
+                on_sentence=pipeline.submit if pipeline is not None else None,
+                on_first_delta=first_delta.set if pipeline is not None else None,
+                cancel=cancel,
+                voice_mode=voice_mode,
             )
         except Exception as exc:  # noqa: BLE001 - reportado ao cliente
             # N4/D-04: o cliente recebe mensagem estável; o detalhe fica no log.
             logger.warning("Falha no turno WebSocket (%s).", type(exc).__name__)
+            if pipeline is not None:
+                await pipeline.abort()
             await send(
                 "error",
                 code="provider_unavailable",
                 message="O provedor de IA está indisponível. Tente de novo.",
             )
-            await send("state", value="idle")
+            await send("state", value="idle", **_turn_ref(turn_id))
             return True
 
+        if filler_task is not None:
+            filler_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await filler_task
+
         if cancel is not None and cancel.is_set():
+            if pipeline is not None:
+                await pipeline.abort()
             return False
 
         response_text = result.get("response", "") if result else ""
-        # Ordem do protocolo: fecha o caption e só então muda de estado.
+        turn_ref = _turn_ref(turn_id)
+
+        if pipeline is not None:
+            pipeline.finish()
+            await send("caption", text=response_text, final=True)
+            await pipeline.wait()
+            if cancel is not None and cancel.is_set():
+                await pipeline.abort()
+                return False
+            if not pipeline.started_speaking:
+                await send("state", value="speaking", **turn_ref)
+            await send("state", value="idle", **turn_ref)
+            await send("audio", rms=0, bands=[])
+            return True
+
+        # Caminho antigo (JARVIS_TTS_STREAMING=false): mantém o comportamento.
         await send("caption", text=response_text, final=True)
-        await send("state", value="speaking")
+        await send("state", value="speaking", **turn_ref)
 
         completed = await _emit_speech_audio(
             send,
@@ -674,12 +778,209 @@ async def _run_turn(
         if not completed:
             return False
 
-        await send("state", value="idle")
+        await send("state", value="idle", **turn_ref)
         await send("audio", rms=0, bands=[])
         return True
     finally:
         if trace is not None:
             logger.info(trace.format_line())
+
+
+def _turn_ref(turn_id: str | None) -> dict[str, Any]:
+    """Campo opcional ``turn_id`` para correlacionar o turno no cliente."""
+    return {"turn_id": turn_id} if turn_id else {}
+
+
+class _StreamingSpeech:
+    """Sintetiza frases em ordem numa thread e envia ``speech_audio`` + envelope.
+
+    A síntese roda fora do event loop; o envio de cada frase (``speech_audio``
+    com o WAV em base64 e os quadros ``audio`` do avatar) é feito pelo mesmo
+    laço assíncrono, na ordem das frases. O envelope vem do mesmo WAV que o
+    cliente toca: nenhuma síntese é repetida.
+    """
+
+    def __init__(
+        self,
+        send: SendMessage,
+        tts: Any,
+        executor: ThreadPoolExecutor,
+        *,
+        turn_id: str,
+        wake_word: Any = None,
+        cancel: asyncio.Event | None = None,
+        trace: LatencyTrace | None = None,
+    ) -> None:
+        self._send = send
+        self._tts = tts
+        self._executor = executor
+        self._turn_id = turn_id
+        self._wake_word = wake_word
+        self._cancel = cancel
+        self._trace = trace
+        self._loop = asyncio.get_running_loop()
+        self._sentences: std_queue.Queue[str | None] = std_queue.Queue()
+        self._results: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._stop = threading.Event()
+        self._lock = asyncio.Lock()
+        self._seq = 0
+        self._speaking = False
+        self._sent_audio = False
+        self._worker: threading.Thread | None = None
+        self._sender: asyncio.Task[None] | None = None
+
+    @property
+    def started_speaking(self) -> bool:
+        """Algum áudio já foi enviado ao cliente neste turno?"""
+        return self._sent_audio
+
+    def start(self) -> None:
+        self._worker = threading.Thread(
+            target=self._work, name="jarvis-tts-stream", daemon=True
+        )
+        self._worker.start()
+        self._sender = asyncio.create_task(self._send_loop())
+
+    def submit(self, sentence: str) -> None:
+        """Enfileira uma frase completa para síntese."""
+        if sentence and not self._stop.is_set():
+            self._sentences.put(sentence)
+
+    def finish(self) -> None:
+        """Avisa o worker de que não há mais frases."""
+        self._sentences.put(None)
+
+    def _cancelled(self) -> bool:
+        return self._stop.is_set() or (
+            self._cancel is not None and self._cancel.is_set()
+        )
+
+    def _work(self) -> None:
+        try:
+            while True:
+                sentence = self._sentences.get()
+                if sentence is None:
+                    break
+                if self._cancelled():
+                    continue
+                if self._trace is not None:
+                    self._trace.mark("tts_inicio")
+                try:
+                    wav = self._tts.synthesize_bytes(sentence)
+                except Exception as exc:  # noqa: BLE001 - voz é opcional
+                    logger.warning(
+                        "Falha no TTS da frase (%s).", type(exc).__name__
+                    )
+                    continue
+                if self._trace is not None:
+                    self._trace.mark("tts_fim")
+                    self._trace.mark("tts_primeira_frase_fim")
+                self._loop.call_soon_threadsafe(self._results.put_nowait, wav)
+        finally:
+            self._loop.call_soon_threadsafe(self._results.put_nowait, None)
+
+    async def _send_loop(self) -> None:
+        try:
+            while True:
+                wav = await self._results.get()
+                if wav is None or self._cancelled():
+                    break
+                async with self._lock:
+                    if self._cancelled():
+                        break
+                    await self._send_wav_locked(wav)
+        finally:
+            self._set_speaking(False)
+
+    def _set_speaking(self, value: bool) -> None:
+        if self._speaking == value:
+            return
+        self._speaking = value
+        if self._wake_word is not None:
+            self._wake_word.set_assistant_speaking(value)
+
+    async def _send_wav_locked(self, wav: bytes) -> None:
+        if not self._speaking:
+            self._set_speaking(True)
+            await self._send("state", value="speaking", **_turn_ref(self._turn_id))
+        seq = self._seq
+        self._seq += 1
+        self._sent_audio = True
+        if self._trace is not None:
+            self._trace.mark("audio_enviado")
+        await self._send(
+            "speech_audio",
+            turn_id=self._turn_id,
+            seq=seq,
+            data=base64.b64encode(wav).decode("ascii"),
+            final=False,
+        )
+        for frame in envelope_from_wav(wav, n_bands=AUDIO_BANDS):
+            if self._cancelled():
+                return
+            rms = float(frame["rms"])  # type: ignore[arg-type]
+            bands = [float(value) for value in frame["bands"]]  # type: ignore[union-attr]
+            if not math.isfinite(rms) or rms <= 0:
+                continue
+            await self._send("audio", rms=rms, bands=bands)
+            await asyncio.sleep(AUDIO_FRAME_SECONDS)
+
+    async def emit_filler(self, wav: bytes) -> bool:
+        """Envia uma frase de espera só se a resposta ainda não começou."""
+        if not wav:
+            return False
+        async with self._lock:
+            if self._seq > 0 or self._cancelled():
+                return False
+            await self._send_wav_locked(wav)
+            return True
+
+    async def wait(self) -> None:
+        """Espera o envio de todas as frases acabar (ou ser cancelado)."""
+        if self._sender is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await self._sender
+        if self._worker is not None and self._worker.is_alive():
+            self._worker.join(timeout=0.5)
+
+    async def abort(self) -> None:
+        """Corta a fila e o envio na hora (interrupção)."""
+        self._stop.set()
+        if self._sender is not None and not self._sender.done():
+            self._sender.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await self._sender
+        while True:
+            try:
+                self._sentences.get_nowait()
+            except std_queue.Empty:
+                break
+        self._set_speaking(False)
+
+
+async def _play_filler_after(
+    pipeline: _StreamingSpeech,
+    fillers: Any,
+    first_delta: asyncio.Event,
+    delay_ms: int,
+    cancel: asyncio.Event | None,
+) -> None:
+    """Toca uma frase de espera se o primeiro delta demorar mais que o prazo."""
+    try:
+        await asyncio.wait_for(
+            first_delta.wait(), timeout=max(0, delay_ms) / 1000.0
+        )
+        return
+    except TimeoutError:
+        pass
+    if cancel is not None and cancel.is_set():
+        return
+    next_wav = getattr(fillers, "next_wav", None)
+    if not callable(next_wav):
+        return
+    wav = next_wav()
+    if wav:
+        await pipeline.emit_filler(wav)
 
 
 async def _emit_speech_audio(
@@ -751,11 +1052,17 @@ async def _relay_stream(
     text: str,
     *,
     trace: LatencyTrace | None = None,
+    on_sentence: Callable[[str], None] | None = None,
+    on_first_delta: Callable[[], None] | None = None,
+    cancel: asyncio.Event | None = None,
+    voice_mode: bool = False,
 ) -> dict[str, str] | None:
     """Consome ``chat_stream`` em uma thread e repassa cada delta ao cliente.
 
     O gerador faz I/O bloqueante (HTTP do provedor), então roda no executor; o
-    resultado volta pela fila assíncrona sem bloquear o event loop.
+    resultado volta pela fila assíncrona sem bloquear o event loop. Quando
+    ``on_sentence`` é fornecido, um ``SentenceSplitter`` incremental entrega
+    cada frase completa, sem esperar o fim do stream.
     """
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -763,9 +1070,21 @@ async def _relay_stream(
 
     def worker() -> None:
         try:
-            for event in conversation_manager.chat_stream(
-                session_id=session_id, message=text
-            ):
+            if voice_mode:
+                try:
+                    stream = conversation_manager.chat_stream(
+                        session_id=session_id, message=text, voice_mode=True
+                    )
+                except TypeError:
+                    # Dublês antigos aceitam só (session_id, message).
+                    stream = conversation_manager.chat_stream(
+                        session_id=session_id, message=text
+                    )
+            else:
+                stream = conversation_manager.chat_stream(
+                    session_id=session_id, message=text
+                )
+            for event in stream:
                 loop.call_soon_threadsafe(queue.put_nowait, event)
         except Exception as exc:  # noqa: BLE001 - repassado ao endpoint
             loop.call_soon_threadsafe(queue.put_nowait, exc)
@@ -775,6 +1094,9 @@ async def _relay_stream(
     future = loop.run_in_executor(executor, worker)
     accumulated = ""
     result: dict[str, str] | None = None
+    splitter = SentenceSplitter() if on_sentence is not None else None
+    first_delta_sent = False
+    cancelled = False
 
     try:
         while True:
@@ -783,15 +1105,32 @@ async def _relay_stream(
                 break
             if isinstance(event, BaseException):
                 raise event
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                break
             if event["type"] == "delta":
                 accumulated += event["text"]
                 if trace is not None:
                     trace.mark("llm_primeiro_delta")
+                if on_first_delta is not None and not first_delta_sent:
+                    first_delta_sent = True
+                    on_first_delta()
                 await send("caption", text=accumulated, final=False)
+                if splitter is not None and on_sentence is not None:
+                    for sentence in splitter.feed(event["text"]):
+                        on_sentence(sentence)
             elif event["type"] == "done":
                 if trace is not None:
                     trace.mark("llm_fim")
                 result = event["result"]
+        if (
+            splitter is not None
+            and on_sentence is not None
+            and not cancelled
+            and not (cancel is not None and cancel.is_set())
+        ):
+            for sentence in splitter.flush():
+                on_sentence(sentence)
     finally:
         # A thread já terminou quando o sentinela foi enfileirado.
         await future

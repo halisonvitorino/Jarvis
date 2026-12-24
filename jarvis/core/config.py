@@ -142,6 +142,8 @@ class Settings(BaseSettings):
     capture_enabled: bool = Field(default=True)
     #: Log de latência por turno de voz (Fase 0 do plano de latência).
     voice_latency_log: bool = Field(default=False)
+    #: TTS por frases em streaming no WebSocket (Fase 2).
+    tts_streaming: bool = Field(default=True)
 
     # Busca na web (Fase 6): sem chave de API, usa o HTML do DuckDuckGo.
     web_search_enabled: bool = Field(default=True)

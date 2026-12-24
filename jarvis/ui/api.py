@@ -246,6 +246,7 @@ def create_app(
             wake_min_rms=resolved.wake_word_rms,
             wake_debug=resolved.wake_word_debug,
             voice_latency_log=resolved.voice_latency_log,
+            tts_streaming=resolved.tts_streaming,
         )
     )
     return app

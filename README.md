@@ -122,6 +122,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_STT_CPU_THREADS`                 | `0`                                                           | Threads de CPU do Whisper (0 = padrão da biblioteca)                |
 | `JARVIS_VOICE_LATENCY_LOG`               | `false`                                                       | Loga a latência de cada turno de voz (`[VOICE-LATENCY]`)            |
 | `JARVIS_TTS_MAX_CHARACTERS`              | `2000`                                                        | Limite do texto da fala                                             |
+| `JARVIS_TTS_STREAMING`                   | `true`                                                        | Sintetiza e envia a fala por frases enquanto o LLM ainda gera      |
 | `JARVIS_CAPTURE_ENABLED`                 | `true`                                                        | Permite a captura de tela                                           |
 | `JARVIS_CHROMA_PATH`                     | `data/chroma`                                                 | Diretório do VectorStore (não versionado)                           |
 | `JARVIS_MEMORY_DIR`                      | `data/memory`                                                 | Perfil de longo prazo                                               |
@@ -171,7 +172,11 @@ rede não derruba o turno. Desligue com `JARVIS_WEB_SEARCH_ENABLED=false`.
 
 A voz usa `faster-whisper` para transcrever e `piper-tts` para sintetizar.
 O navegador captura o microfone e envia blocos de 250 ms ao servidor.
-O servidor devolve o WAV em `POST /api/voice/speak`. O navegador reproduz.
+Com `JARVIS_TTS_STREAMING=true` (padrão), o servidor fatia a resposta em frases e
+envia `speech_audio` por WebSocket assim que cada frase fica pronta; o navegador
+toca as frases em ordem. O `POST /api/voice/speak` continua como fallback e
+caminho da resposta da Wake Word. `JARVIS_VOICE_LATENCY_LOG=true` loga a
+latência de cada turno; `VITE_JARVIS_LATENCY_LOG=1` loga o TTFA no console.
 O botão **CAPTURAR TELA** captura o monitor principal no servidor
 (`POST /api/vision/capture`) e abre direto o editor, sem o seletor de
 compartilhamento do navegador. O editor

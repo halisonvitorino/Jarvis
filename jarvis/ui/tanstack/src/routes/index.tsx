@@ -10,7 +10,9 @@ import {
 } from "@/lib/audio-capture";
 import {
   createRecognition,
+  enqueueSpeech,
   ensureMicrophoneAccess,
+  hasPendingSpeech,
   playSpeech,
   recognitionErrorMessage,
   speakableText,
@@ -173,6 +175,13 @@ function Index() {
   const captureRef = useRef<Capture | null>(null);
   // Instante do `audio_end` enviado, para medir o tempo até o primeiro áudio.
   const audioEndAtRef = useRef<number | null>(null);
+  // Phase 2: TTS por frases. O cliente segue o turno e ignora áudio cancelado.
+  const streamTtsRef = useRef(false);
+  const activeTurnRef = useRef<string | null>(null);
+  const cancelledTurnsRef = useRef<Set<string>>(new Set());
+  const pendingFinalRef = useRef<{ turnId: string | null; text: string } | null>(null);
+  const turnHadAudioRef = useRef(false);
+  const turnEndedRef = useRef(false);
   const wakeOpeningRef = useRef(false);
   const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toggleMicRef = useRef<() => Promise<void>>(async () => {});
@@ -340,8 +349,70 @@ function Index() {
           const m = JSON.parse(e.data);
           if (m.v !== PROTOCOL_VERSION) return;
           if (m.type === "state") {
+            if (m.value === "thinking") {
+              streamTtsRef.current = m.stream_tts === true;
+            }
+            if (typeof m.turn_id === "string" && m.turn_id !== activeTurnRef.current) {
+              activeTurnRef.current = m.turn_id;
+              turnHadAudioRef.current = false;
+              turnEndedRef.current = false;
+              pendingFinalRef.current = null;
+            }
             // D-003: o estado `speaking` segue play/ended do elemento de áudio.
-            if (m.value !== "speaking") setSt(m.value);
+            if (m.value !== "speaking") {
+              if (m.value === "idle" && streamTtsRef.current) {
+                turnEndedRef.current = true;
+                if (hasPendingSpeech()) {
+                  // A fila ainda toca: o idle chega no fim do último áudio.
+                } else {
+                  finishStreamTurn();
+                }
+              } else {
+                setSt(m.value);
+              }
+            }
+          } else if (m.type === "speech_audio") {
+            if (!streamTtsRef.current) return;
+            const turnId = typeof m.turn_id === "string" ? m.turn_id : null;
+            if (turnId && cancelledTurnsRef.current.has(turnId)) return;
+            if (turnId && activeTurnRef.current && turnId !== activeTurnRef.current) return;
+            let bytes: Uint8Array;
+            try {
+              const raw = atob(String(m.data ?? ""));
+              bytes = new Uint8Array(raw.length);
+              for (let index = 0; index < raw.length; index += 1) {
+                bytes[index] = raw.charCodeAt(index);
+              }
+            } catch {
+              return;
+            }
+            const url = URL.createObjectURL(
+              new Blob([bytes as unknown as BlobPart], { type: "audio/wav" }),
+            );
+            turnHadAudioRef.current = true;
+            let revoked = false;
+            const revoke = () => {
+              if (revoked) return;
+              revoked = true;
+              URL.revokeObjectURL(url);
+            };
+            enqueueSpeech(window as unknown as AudioWindowLike, {
+              url,
+              ...(turnId ? { turnId } : {}),
+              onPlay: () => {
+                speakingRef.current = true;
+                setSpeaking(true);
+                setSt("speaking");
+                logTtfa();
+              },
+              onEnded: () => {
+                revoke();
+                if (turnEndedRef.current && !hasPendingSpeech()) {
+                  finishStreamTurn();
+                }
+              },
+              onDiscard: revoke,
+            });
           } else if (m.type === "error") {
             // Um erro da fala fecha o microfone, sem enviar audio_end de novo.
             captureRef.current?.abort();
@@ -361,7 +432,14 @@ function Index() {
           } else if (m.type === "caption") {
             if (m.final !== false) {
               addMsg("jarvis", m.text ?? "");
-              say(m.text ?? "");
+              if (streamTtsRef.current) {
+                pendingFinalRef.current = {
+                  turnId: activeTurnRef.current,
+                  text: m.text ?? "",
+                };
+              } else {
+                say(m.text ?? "");
+              }
             }
           } else if (m.type === "transcript") {
             addMsg("user", m.text ?? "", m.client_id);
@@ -644,9 +722,34 @@ function Index() {
       .catch(() => fallback());
   }
 
+  /** Fecha o turno em streaming: cai na voz do navegador se nada tocou. */
+  function finishStreamTurn() {
+    const pending = pendingFinalRef.current;
+    if (!turnHadAudioRef.current && pending && soundRef.current && pending.text.trim()) {
+      pendingFinalRef.current = null;
+      say(pending.text);
+      return;
+    }
+    pendingFinalRef.current = null;
+    speakingRef.current = false;
+    setSpeaking(false);
+    setSt("idle");
+  }
+
   /** Interrompe a fala, libera a Wake Word e invalida o fim de falas antigas. */
   function stopSpeech() {
     stopSpeaking(window as unknown as VoiceWindowLike);
+    const turn = activeTurnRef.current;
+    if (turn) {
+      cancelledTurnsRef.current.add(turn);
+      if (cancelledTurnsRef.current.size > 20) {
+        const first = cancelledTurnsRef.current.values().next().value;
+        if (first) cancelledTurnsRef.current.delete(first);
+      }
+    }
+    pendingFinalRef.current = null;
+    turnHadAudioRef.current = false;
+    turnEndedRef.current = false;
     speechSeq.current += 1;
     speakingRef.current = false;
     setSpeaking(false);
