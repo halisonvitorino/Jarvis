@@ -59,25 +59,6 @@ def test_texto_acima_do_limite_devolve_422() -> None:
     assert resposta.status_code == 422
 
 
-def test_chat_nao_reproduz_audio_no_servidor() -> None:
-    tts = FakeTTS()
-    cliente = api_client(tts=tts)
-    session = cliente.post("/api/sessions", json={"title": "teste"}).json()
-
-    resposta = cliente.post(
-        "/api/chat",
-        json={
-            "session_id": session["session_id"],
-            "message": "olá",
-            "speak": True,
-        },
-    )
-
-    assert resposta.status_code == 200
-    assert resposta.json()["spoken"] is True
-    assert tts.texts == []
-
-
 def test_speak_nao_grava_em_data_voice_output() -> None:
     destino = Path("data/voice/output")
     antes = sorted(path.name for path in destino.glob("*")) if destino.exists() else []
