@@ -128,6 +128,11 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_VOICE_FILLER_ENABLED`            | `true`                                                        | Toca uma frase curta de espera se o primeiro delta demorar        |
 | `JARVIS_VOICE_FILLER_DELAY_MS`           | `900`                                                         | Prazo sem primeiro delta para tocar a frase de espera              |
 | `JARVIS_TTS_CACHE`                       | `true`                                                        | Cacheia a síntese só de frases fixas do sistema                    |
+| `JARVIS_VOICE_VAD`                       | `false`                                                       | Encerra a fala no servidor por Silero VAD (exige validar no microfone)| 
+| `JARVIS_VOICE_VAD_THRESHOLD`             | `0.5`                                                         | Probabilidade mínima de fala no Silero VAD                         |
+| `JARVIS_VOICE_VAD_SILENCE_MS`            | `600`                                                         | Silêncio contínuo (600–800 ms) que encerra a fala pelo VAD          |
+| `JARVIS_VOICE_VAD_MIN_SPEECH_MS`         | `200`                                                         | Fala mínima antes de aceitar o endpoint do VAD                      |
+| `JARVIS_VOICE_VAD_DEBUG`                 | `false`                                                       | Loga `[VAD-DEBUG]` por bloco (probabilidade e silêncio)             |
 | `JARVIS_CAPTURE_ENABLED`                 | `true`                                                        | Permite a captura de tela                                           |
 | `JARVIS_CHROMA_PATH`                     | `data/chroma`                                                 | Diretório do VectorStore (não versionado)                           |
 | `JARVIS_MEMORY_DIR`                      | `data/memory`                                                 | Perfil de longo prazo                                               |
@@ -176,7 +181,7 @@ rede não derruba o turno. Desligue com `JARVIS_WEB_SEARCH_ENABLED=false`.
 ## Voz e visão
 
 A voz usa `faster-whisper` para transcrever e `piper-tts` para sintetizar.
-O navegador captura o microfone e envia blocos de 250 ms ao servidor.
+O navegador captura o microfone e envia blocos de 100 ms ao servidor.
 Com `JARVIS_TTS_STREAMING=true` (padrão), o servidor fatia a resposta em frases e
 envia `speech_audio` por WebSocket assim que cada frase fica pronta; o navegador
 toca as frases em ordem. O `POST /api/voice/speak` continua como fallback e
@@ -186,6 +191,13 @@ O turno de voz usa um prompt de resposta curta e falável e o teto
 `JARVIS_VOICE_MAX_TOKENS`; o turno de texto continua igual.
 `JARVIS_STT_WARMUP=true` pré-carrega o Whisper na subida e
 `CAPTURE_SILENCE_MS` (frontend) encerra a fala após 800 ms de silêncio.
+O endpoint atual continua sendo o padrão. Com `JARVIS_VOICE_VAD=true`, o
+servidor usa o Silero VAD (modelo que já vem no `faster-whisper`) sobre os
+blocos recebidos, responde `endpoint` e o cliente fecha o microfone sem
+enviar `audio_end`; se o VAD falhar, o `audio_end` do cliente ainda encerra.
+A flag fica desligada até a validação no microfone real; a comparação está
+em [docs/vad-avaliacao.md](docs/vad-avaliacao.md) e o script é
+`scripts/evaluate_vad.py` (aceita `--recordings` com gravações reais).
 O botão **CAPTURAR TELA** captura o monitor principal no servidor
 (`POST /api/vision/capture`) e abre direto o editor, sem o seletor de
 compartilhamento do navegador. O editor

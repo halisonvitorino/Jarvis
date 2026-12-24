@@ -23,6 +23,7 @@ SERVER_MESSAGE_TYPES = frozenset(
         "caption",
         "audio",
         "speech_audio",
+        "endpoint",
         "error",
         "pong",
         "wake",

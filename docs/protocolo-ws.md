@@ -76,6 +76,7 @@ Nenhum arquivo de áudio vai para `data/`.
 | `caption`    | `text` (acumulado), `final` (bool)                                                              | `/ws/chat`  |
 | `audio`       | `rms` (0..1), `bands` (array 0..1), `pitch` (Hz, opcional); em `/ws/voice` também `speaking`, `thinking` | ambos |
 | `speech_audio` | `turn_id`, `seq` (int), `data` (base64 de WAV), `final` (bool; hoje sempre `false`)             | `/ws/chat`  |
+| `endpoint`   | `reason`: hoje `vad` (fim da fala detectado no servidor)                                      | `/ws/chat`  |
 | `wake`        | `phrase` (palavra detectada)                                                                  | `/ws/voice` |
 | `error`       | `code`, `message`                                                                              | ambos       |
 | `pong`        | —                                                                                              | ambos       |
@@ -135,7 +136,27 @@ pré-escuta da Wake Word fica pausada (o detector continua ligado); tocar em
 FALAR cala o áudio e abre a captura do comando novo; um texto novo enviado
 também cala o áudio.
 
-### 4.4 Códigos de erro
+### 4.4 Fim da fala pelo servidor (`JARVIS_VOICE_VAD`, Fase 3)
+
+Com `JARVIS_VOICE_VAD=true`, o servidor processa cada `audio_chunk` com o
+Silero VAD (janelas de 32 ms). Quando há fala suficiente e depois 600 ms
+contínuos abaixo do limiar (faixa 600–800 ms), o servidor encerra a fala:
+
+```
+endpoint  { reason: "vad" }
+transcript / state / caption / speech_audio ... (turno normal)
+```
+
+O `endpoint` é enviado **antes** de a transcrição terminar e o servidor já
+começou a transcrever o áudio recebido; o cliente deve fechar o microfone
+com `abort` (sem enviar `audio_end`). Eventuais `audio_chunk`/`audio_end`
+atrasados são ignorados até o próximo `audio_start`. O cliente antigo ignora
+o `endpoint` e continua encerrando por RMS + 800 ms com `audio_end`, que o
+servidor aceita como caminho normal. Sem a flag, ou se o VAD falhar, o
+protocolo fica exatamente como antes. A flag fica desligada por padrão até a
+validação no microfone real (ver `docs/vad-avaliacao.md`).
+
+### 4.5 Códigos de erro
 
 | `code`                 | Quando                                                      | Fecha a conexão? |
 | ---------------------- | ----------------------------------------------------------- | ---------------- |

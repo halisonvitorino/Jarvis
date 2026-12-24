@@ -151,6 +151,14 @@ class Settings(BaseSettings):
     voice_filler_enabled: bool = Field(default=True)
     voice_filler_delay_ms: int = Field(default=900, ge=0, le=5000)
     tts_cache: bool = Field(default=True)
+    #: Fase 3: endpoint por Silero VAD no servidor. Desligado até validar no
+    #: microfone real; sem a flag o navegador encerra por RMS + 800 ms.
+    voice_vad: bool = Field(default=False)
+    voice_vad_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
+    voice_vad_silence_ms: int = Field(default=600, ge=600, le=800)
+    voice_vad_min_speech_ms: int = Field(default=200, ge=0, le=2000)
+    #: Log de diagnóstico do VAD: probabilidade e silêncio acumulado.
+    voice_vad_debug: bool = Field(default=False)
 
     # Busca na web (Fase 6): sem chave de API, usa o HTML do DuckDuckGo.
     web_search_enabled: bool = Field(default=True)

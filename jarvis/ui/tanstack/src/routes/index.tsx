@@ -413,6 +413,15 @@ function Index() {
               },
               onDiscard: revoke,
             });
+          } else if (m.type === "endpoint") {
+            // Fase 3: o servidor detectou o fim da fala com VAD e já vai
+            // transcrever. Fecha o microfone sem enviar audio_end.
+            if (captureRef.current) {
+              captureRef.current.abort();
+              captureRef.current = null;
+              setMic("off");
+              setSt("thinking");
+            }
           } else if (m.type === "error") {
             // Um erro da fala fecha o microfone, sem enviar audio_end de novo.
             captureRef.current?.abort();

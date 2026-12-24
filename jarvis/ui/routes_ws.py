@@ -40,6 +40,7 @@ from jarvis.voice.latency import LatencyTrace
 from jarvis.voice.sentence_splitter import SentenceSplitter
 from jarvis.voice.stt import SpeechToText, STTError, STTUnavailableError
 from jarvis.voice.utterance import UtteranceBuffer, UtteranceError
+from jarvis.voice.vad import ServerVadEndpoint
 
 #: Quadros por segundo do envelope ``audio`` enviado ao orb.
 AUDIO_FRAME_SECONDS = 0.03
@@ -70,6 +71,11 @@ def build_ws_router(
     tts_streaming: bool = True,
     get_voice_fillers: Callable[[], Any] | None = None,
     voice_filler_delay_ms: int = 900,
+    vad_engine: Any | None = None,
+    voice_vad_threshold: float = 0.5,
+    voice_vad_silence_ms: int = 600,
+    voice_vad_min_speech_ms: int = 200,
+    voice_vad_debug: bool = False,
 ) -> APIRouter:
     router = APIRouter()
     tts_provider = get_tts or (lambda: None)
@@ -214,6 +220,22 @@ def build_ws_router(
         session_id: str | None = None
         utterance = UtteranceBuffer()
         wake = wake_provider()
+        vad: ServerVadEndpoint | None = None
+        if vad_engine is not None:
+            try:
+                vad = ServerVadEndpoint(
+                    vad_engine,
+                    threshold=voice_vad_threshold,
+                    silence_ms=voice_vad_silence_ms,
+                    min_speech_ms=voice_vad_min_speech_ms,
+                )
+            except Exception as exc:  # noqa: BLE001 - cai no endpoint do cliente
+                logger.warning(
+                    "VAD do servidor desativado (%s); mantendo fim por silêncio do cliente.",
+                    type(exc).__name__,
+                )
+        vad_closed = False
+        current_rate = 16000
 
         ws_lock = asyncio.Lock()
 
@@ -306,6 +328,42 @@ def build_ws_router(
                 return None, {"code": "session_limit", "message": str(exc)}
             return session_id, None
 
+        async def finish_voice_turn(
+            wav_bytes: bytes,
+            sample_rate: int,
+            message: dict[str, Any],
+            trace: LatencyTrace | None,
+        ) -> None:
+            """Transcreve a fala e abre o turno (caminho comum ao endpoint)."""
+            turn_session_id, session_error = current_session(message)
+            if session_error is not None:
+                await send("error", **session_error)
+                return
+            text = await _transcribe(
+                send,
+                stt,
+                voice_worker,
+                wav_bytes,
+                sample_rate,
+                trace=trace,
+            )
+            if text is None:
+                await send("state", value="idle")
+                return
+            transcript_payload: dict[str, Any] = {
+                "text": text,
+                "client_id": message.get("client_id"),
+            }
+            if message.get("request_id"):
+                transcript_payload["request_id"] = message["request_id"]
+            await send("transcript", **transcript_payload)
+            if not text:
+                await send("state", value="idle")
+                await send("audio", rms=0, bands=[])
+                return
+            await stop_active_turn()
+            start_turn(text, turn_session_id, trace=trace, voice_mode=True)
+
         try:
             while True:
                 data = await websocket.receive_text()
@@ -333,10 +391,19 @@ def build_ws_router(
                     except UtteranceError as exc:
                         await send("error", code=exc.code, message=str(exc))
                         continue
+                    rate_value = message.get("sample_rate")
+                    current_rate = rate_value if isinstance(rate_value, int) else 16000
+                    vad_closed = False
+                    if vad is not None:
+                        vad.reset()
                     await send("state", value="listening")
                     continue
 
                 if message_type == "audio_chunk":
+                    if vad_closed and not utterance.started:
+                        # Bloco atrasado depois do endpoint do servidor: o
+                        # cliente ainda não processou ``endpoint``.
+                        continue
                     try:
                         chunk = _decode_audio(message.get("data"))
                         utterance.add(message.get("seq"), chunk)
@@ -347,10 +414,43 @@ def build_ws_router(
                         await send("error", code=exc.code, message=str(exc))
                         continue
                     await send("audio", **_chunk_envelope(chunk))
+                    if vad is not None and not vad_closed:
+                        try:
+                            ended = vad.feed_pcm16(chunk, current_rate)
+                        except Exception as exc:  # noqa: BLE001 - fallback cliente
+                            logger.warning(
+                                "VAD do servidor falhou (%s); mantendo fim por silêncio do cliente.",
+                                type(exc).__name__,
+                            )
+                            vad = None
+                            ended = False
+                        if voice_vad_debug:
+                            logger.info(
+                                "[VAD-DEBUG] p=%.2f fala=%dms silencio=%dms endpoint=%s",
+                                vad.detector.last_probability if vad is not None else 0.0,
+                                int(vad.detector.speech_ms) if vad is not None else 0,
+                                int(vad.detector.accumulated_silence_ms)
+                                if vad is not None
+                                else 0,
+                                ended,
+                            )
+                        if ended:
+                            wav_bytes = utterance.finish()
+                            vad_closed = True
+                            trace = LatencyTrace() if voice_latency_log else None
+                            if trace is not None:
+                                trace.mark("audio_end_recebido")
+                            await send("endpoint", reason="vad")
+                            await finish_voice_turn(
+                                wav_bytes, current_rate, message, trace
+                            )
                     continue
 
                 if message_type == "audio_end":
                     if not utterance.started:
+                        if vad_closed:
+                            vad_closed = False
+                            continue
                         await send(
                             "error",
                             code="invalid_state",
@@ -358,39 +458,16 @@ def build_ws_router(
                         )
                         continue
                     wav_bytes = utterance.finish()
+                    vad_closed = False
                     trace = LatencyTrace() if voice_latency_log else None
                     if trace is not None:
                         trace.mark("audio_end_recebido")
-                    session_id, session_error = current_session(message)
-                    if session_error is not None:
-                        await send("error", **session_error)
-                        continue
-                    text = await _transcribe(
-                        send,
-                        stt,
-                        voice_worker,
-                        wav_bytes,
-                        utterance_rate(message),
-                        trace=trace,
+                    audio_rate = (
+                        utterance_rate(message)
+                        if isinstance(message.get("sample_rate"), int)
+                        else current_rate
                     )
-                    if text is None:
-                        await send("state", value="idle")
-                        continue
-                    # ``request_id`` só aparece quando o cliente enviou um,
-                    # para o envelope não ganhar chaves nulas (C-02).
-                    transcript_payload: dict[str, Any] = {
-                        "text": text,
-                        "client_id": message.get("client_id"),
-                    }
-                    if message.get("request_id"):
-                        transcript_payload["request_id"] = message["request_id"]
-                    await send("transcript", **transcript_payload)
-                    if not text:
-                        await send("state", value="idle")
-                        await send("audio", rms=0, bands=[])
-                        continue
-                    await stop_active_turn()
-                    start_turn(text, session_id, trace=trace, voice_mode=True)
+                    await finish_voice_turn(wav_bytes, audio_rate, message, trace)
                     continue
 
                 if message_type != "user_text":

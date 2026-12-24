@@ -114,6 +114,18 @@ def _warm_up_stt(stt: Any) -> None:
         logger.warning("Não foi possível pré-carregar o STT (%s).", type(exc).__name__)
 
 
+def _warm_up_vad(engine: Any) -> None:
+    """Carrega o Silero VAD fora do primeiro turno (Fase 3)."""
+    try:
+        engine.ensure_loaded()
+        logger.info("VAD Silero pré-carregado")
+    except Exception as exc:  # noqa: BLE001 - cai no endpoint do cliente
+        logger.warning(
+            "VAD Silero indisponível (%s); mantendo fim por silêncio do cliente.",
+            type(exc).__name__,
+        )
+
+
 def _warm_up_memory(memory_manager: Any, model_name: str) -> None:
     """Carrega o modelo de embeddings e sincroniza o índice fora do turno."""
     if not warm_up_embeddings(model_name):
@@ -137,6 +149,7 @@ def create_app(
     settings: Settings | None = None,
     capture: ScreenCapture | None = None,
     voice_fillers: Any | None = None,
+    vad_engine: Any | None = None,
 ) -> FastAPI:
     """Cria a aplicação FastAPI.
 
@@ -184,6 +197,21 @@ def create_app(
                 daemon=True,
             ).start()
 
+        # Fase 3: modelo Silero carrega em segundo plano quando a flag está
+        # ligada, para a primeira fala não pagar a carga.
+        engine = getattr(application.state, "vad_engine", None)
+        if (
+            engine is not None
+            and hasattr(engine, "ensure_loaded")
+            and (load_tts or stt is not None)
+        ):
+            Thread(
+                target=_warm_up_vad,
+                args=(engine,),
+                name="jarvis-vad-warmup",
+                daemon=True,
+            ).start()
+
         # Frases de espera fixas: pré-sintetizadas em memória na subida.
         bank = voice_fillers
         if (
@@ -216,6 +244,12 @@ def create_app(
     app = FastAPI(title="Jarvis", version="0.1.0", lifespan=lifespan)
     # Frases de espera injetadas já valem antes do lifespan (testes).
     app.state.voice_fillers = voice_fillers
+    # Fase 3: motor do Silero VAD só existe com JARVIS_VOICE_VAD=true.
+    if vad_engine is None and resolved.voice_vad:
+        from jarvis.voice.vad import SileroOnnxEngine
+
+        vad_engine = SileroOnnxEngine()
+    app.state.vad_engine = vad_engine
     # CORS por último na pilha (primeiro add_middleware = mais interno), para
     # que o guard de loopback continue sendo a primeira barreira. O preflight
     # chega de um browser local, então passa pelo guard e é respondido aqui.
@@ -270,6 +304,11 @@ def create_app(
             tts_streaming=resolved.tts_streaming,
             get_voice_fillers=lambda: getattr(app.state, "voice_fillers", None),
             voice_filler_delay_ms=resolved.voice_filler_delay_ms,
+            vad_engine=vad_engine if resolved.voice_vad else None,
+            voice_vad_threshold=resolved.voice_vad_threshold,
+            voice_vad_silence_ms=resolved.voice_vad_silence_ms,
+            voice_vad_min_speech_ms=resolved.voice_vad_min_speech_ms,
+            voice_vad_debug=resolved.voice_vad_debug,
         )
     )
     return app

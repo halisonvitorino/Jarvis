@@ -43,19 +43,45 @@ Execução do plano `docs/plano-latencia-voz-cascata.md` na branch
   (`Sim, Halison?` e frases de espera), com limite e `clear()`. Flags
   `JARVIS_VOICE_FILLER_ENABLED` e `JARVIS_TTS_CACHE` (padrão `true`).
 
+- **Fase 3** — `jarvis/voice/vad.py` usa o modelo Silero ONNX que já vem
+  no `faster-whisper` (via `onnxruntime` já instalado; sem dependência nova).
+  O servidor processa os `audio_chunk` em janelas de 32 ms, guarda o estado
+  recorrente por fala e decide o endpoint com 600 ms contínuos de silêncio
+  depois de 200 ms de fala. Ao encerrar, responde `endpoint {reason: "vad"}`
+  e já transcreve; o cliente aborta o microfone sem enviar `audio_end`.
+  Blocos atrasados são ignorados. Se o modelo faltar ou falhar, o servidor
+  cai no `audio_end` do cliente (RMS + 800 ms). Flag `JARVIS_VOICE_VAD`
+  (padrão `false`); `CAPTURE_CHUNK_MS` passou de 250 para 100 ms para o
+  endpoint do VAD caber em ≤800 ms. Também atrás de `JARVIS_VOICE_VAD_DEBUG`
+  (`[VAD-DEBUG]` por bloco).
+
 ## Decisão sobre a Fase 3 (VAD)
 
-Não implementada nesta rodada. O `silero-vad` não está instalado neste
-ambiente e a regra do plano é manter o caminho atual se o VAD não ganhar no
-ambiente real de uso. O endpoint atual (RMS >= 0,02 + 800 ms de silêncio)
-continua ativo. Próximo passo: medir Silero VAD no servidor ou WASM no
-frontend e, só se ganhar em 10/10 comandos sem cortes, ligar atrás de
-`JARVIS_VOICE_VAD`.
+O VAD ficou implementado no servidor e **desligado por padrão**
+(`JARVIS_VOICE_VAD=false`). Avaliação em 10 comandos PT-BR com fala + ruído
+(RMS 0,01), em `scripts/evaluate_vad.py` e detalhada em
+[`docs/vad-avaliacao.md`](vad-avaliacao.md):
+
+- Com silêncio de 600 ms: média 658 ms contra 716 ms do endpoint atual
+  (ganho de ~58 ms), máximo 740 ms (≤800 ms), sem cortes nos 9 comandos
+  típicos (pausas de 300–500 ms preservadas) e sem falso endpoint em ruído só.
+- Com 650 ms: média 736 ms, ~20 ms mais lento que o atual; por isso o padrão
+  ficou em 600 ms.
+- Uma pausa longa de 700 ms corta os dois métodos, então não foi contada como
+  ganho nem como regressão.
+- **Limitação**: esta sessão não tem microfone real; a comparação foi feita
+  com fala TTS + ruído sintético. Como o plano exige 10/10 comandos reais sem
+  cortes, a flag continua `false`. Para validar, rode
+  `python scripts/evaluate_vad.py --recordings <pasta>` com gravações reais
+  ou ligue `JARVIS_VOICE_VAD=true` com `JARVIS_VOICE_VAD_DEBUG=true` e
+  confira `[VAD-DEBUG]`; se pausas cortarem, aumente
+  `JARVIS_VOICE_VAD_SILENCE_MS` (até 800) ou volte a flag para `false`.
 
 ## Validação
 
-- Backend: pytest dos testes de voz, WebSocket, STT/TTS, streaming, filler e
-  cache — ver saída dos commits das fases.
+- Backend: pytest dos testes de voz, WebSocket, STT/TTS, streaming, filler,
+  cache e VAD (`tests/test_voice_vad.py`, 15 testes) — ver saída dos commits
+  das fases.
 - Frontend: `npx tsc --noEmit`, `npm test` (fila de fala, captura 800 ms) e
   `npx eslint src/lib src/components/avatar` — erros restantes de lint são
   pré-existentes (fins de linha CRLF e 3 regras antigas em `voice.ts`,

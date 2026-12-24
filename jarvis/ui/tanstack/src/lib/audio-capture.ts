@@ -2,7 +2,7 @@
  * Captura real do microfone para o backend (D-004).
  *
  * Usa `getUserMedia` e `AudioContext`, sem `SpeechRecognition`. O áudio é
- * convertido para PCM 16 bits mono em 16 kHz e enviado em blocos de 250 ms.
+ * convertido para PCM 16 bits mono em 16 kHz e enviado em blocos de 100 ms.
  *
  * O áudio não fica em disco e as faixas são liberadas no fim da captura.
  */
@@ -11,8 +11,13 @@ import { micErrorMessage, type MediaDevicesLike } from "./voice";
 
 /** Taxa de amostragem enviada ao backend. */
 export const CAPTURE_RATE = 16000;
-/** Duração de cada bloco enviado, em milissegundos. */
-export const CAPTURE_CHUNK_MS = 250;
+/**
+ * Duração de cada bloco enviado, em milissegundos.
+ *
+ * 100 ms limita o atraso extra do endpoint por VAD no servidor (Fase 3) e
+ * deixa o endpoint atual do navegador sem atraso adicional.
+ */
+export const CAPTURE_CHUNK_MS = 100;
 /** Quantidade de amostras por bloco. */
 export const CAPTURE_CHUNK_SAMPLES = (CAPTURE_RATE * CAPTURE_CHUNK_MS) / 1000;
 /**
