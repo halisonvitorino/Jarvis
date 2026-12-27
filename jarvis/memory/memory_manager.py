@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime
 from threading import Lock
 from typing import Any, List, Optional
 from uuid import uuid4
@@ -40,6 +41,13 @@ PROFILE_KEY = "default"
 PROFILE_CONTEXT_FIELDS = ("nome", "preferencias")
 #: Limite de caracteres do bloco de perfil enviado ao modelo (B-01).
 PROFILE_CONTEXT_MAX_CHARS = 600
+
+#: Origem das descobertas de pesquisa web no índice vetorial (Fase 6).
+DISCOVERY_ORIGIN = "web"
+#: Sessão lógica das descobertas no armazenamento de memória JSON.
+DISCOVERY_SESSION = "web_discoveries"
+#: Teto do resumo guardado em uma descoberta.
+MAX_DISCOVERY_SUMMARY_CHARS = 2000
 
 #: Modelo de embeddings padrão: multilíngue (384 dimensões), bom em português.
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -173,19 +181,29 @@ class MemoryManager:
         return int(self.vs.count())
 
     def _sync_embedding_model(self, store: VectorStore) -> None:
-        """Reindexa o índice quando o modelo de embeddings mudou (B-02)."""
+        """Reindexa o índice quando o modelo mudou ou os vetores não são normalizados.
+
+        O limiar de relevância compara distâncias de vetores normalizados. Um
+        índice antigo, gravado com vetores sem normalização, é reindexado uma
+        vez e marcado com ``embeddings_normalized`` (B-02).
+        """
         get_model = getattr(store, "get_embedding_model", None)
         set_model = getattr(store, "set_embedding_model", None)
         update = getattr(store, "update_embeddings", None)
         if get_model is None or set_model is None or update is None:
             return
         current = get_model()
-        if current == self.embedding_model:
+        is_normalized = getattr(store, "embeddings_normalized", None)
+        not_normalized = callable(is_normalized) and not is_normalized()
+        if current == self.embedding_model and not not_normalized:
             return
+        mark_normalized = getattr(store, "mark_embeddings_normalized", None)
         items = store.get_all_items()
         ids = list(items.get("ids") or [])
         if not ids:
             set_model(self.embedding_model)
+            if callable(mark_normalized):
+                mark_normalized()
             return
         documents = [str(doc or "") for doc in (items.get("documents") or [])]
         if len(documents) != len(ids):
@@ -195,6 +213,8 @@ class MemoryManager:
         embeddings = self._create_embeddings(documents)
         update(ids, embeddings)
         set_model(self.embedding_model)
+        if callable(mark_normalized):
+            mark_normalized()
         logger.info(
             "Índice vetorial reindexado: %d itens (%s -> %s)",
             len(ids),
@@ -497,12 +517,100 @@ class MemoryManager:
         logger.debug("Semantic search returned %d results", len(matches))
         return matches
 
+    # ------------------------------------------------------------------
+    # Descobertas de pesquisa web (Fase 6)
+    # ------------------------------------------------------------------
+    def save_discovery(
+        self,
+        query: str,
+        summary: str,
+        sources: Optional[List[str]] = None,
+        *,
+        session_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Guarda uma descoberta web na memória e no índice vetorial.
+
+        Args:
+            query: Assunto pesquisado.
+            summary: Resumo da resposta que o usuário pediu para salvar.
+            sources: Endereços usados na pesquisa.
+            session_id: Sessão de origem (informativo).
+
+        Returns:
+            Dicionário com id, query, summary, sources, saved_at e document.
+
+        Raises:
+            ValueError: Consulta ou resumo vazios.
+            MemoryStoreError: Falha ao gravar no índice vetorial.
+        """
+        clean_query = " ".join(str(query or "").split())[:300]
+        clean_summary = " ".join(str(summary or "").split())[:MAX_DISCOVERY_SUMMARY_CHARS]
+        if not clean_query or not clean_summary:
+            raise ValueError("A descoberta precisa de consulta e resumo.")
+        clean_sources = [
+            str(item).strip() for item in (sources or []) if str(item).strip()
+        ][:10]
+        saved_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        source_line = ", ".join(clean_sources) if clean_sources else "sem fontes"
+        document = (
+            f"Descoberta web ({saved_at}) — {clean_query}: "
+            f"{clean_summary} Fontes: {source_line}"
+        )
+        discovery_id = str(uuid4())
+        try:
+            embedding = self._create_embedding(document)
+            self.vs.add_items(
+                ids=[discovery_id],
+                embeddings=[embedding],
+                metadatas=[
+                    {
+                        "session_id": str(session_id) if session_id else DISCOVERY_SESSION,
+                        "role": "discovery",
+                        "user_id": self.user_id,
+                        "origin": DISCOVERY_ORIGIN,
+                        "query": clean_query,
+                        "saved_at": saved_at,
+                        "sources": source_line[:500],
+                    }
+                ],
+                documents=[document],
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                f"Falha ao salvar a descoberta ({type(exc).__name__})."
+            ) from exc
+        try:
+            self.memory.remember_fact(DISCOVERY_SESSION, document)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Falha ao gravar a descoberta na memória JSON (%s); "
+                "a descoberta segue no índice.",
+                type(exc).__name__,
+            )
+        logger.info(
+            "Descoberta web salva no índice (%d fontes)", len(clean_sources)
+        )
+        return {
+            "id": discovery_id,
+            "query": clean_query,
+            "summary": clean_summary,
+            "sources": clean_sources,
+            "saved_at": saved_at,
+            "document": document,
+        }
+
     def _create_embeddings(self, texts: List[str]) -> List[List[float]]:
-        """Cria embeddings de vários textos com o modelo configurado (B-02)."""
+        """Cria embeddings normalizados de vários textos com o modelo configurado (B-02).
+
+        Vetores com norma 1 deixam a distância quadrática no intervalo [0, 4],
+        compatível com o limiar de relevância configurado.
+        """
         if not texts:
             return []
         model = _load_embedding_model(self.embedding_model)
-        vectors = model.encode(texts, convert_to_numpy=True)
+        vectors = model.encode(
+            texts, convert_to_numpy=True, normalize_embeddings=True
+        )
         return [vector.tolist() for vector in vectors]
 
     def _create_embedding(self, text: str) -> List[float]:

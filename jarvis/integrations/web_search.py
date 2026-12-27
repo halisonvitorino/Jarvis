@@ -66,11 +66,22 @@ _REALTIME_TERMS = (
 
 @dataclass(frozen=True, slots=True)
 class WebResult:
-    """Um resultado da busca: título, endereço e resumo."""
+    """Um resultado da busca: título, endereço, resumo e domínio."""
 
     title: str
     url: str
     snippet: str
+    domain: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.domain:
+            object.__setattr__(self, "domain", domain_of(self.url))
+
+
+def domain_of(url: str) -> str:
+    """Domínio do endereço, sem ``www.``. Vazio quando não há host."""
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
 
 
 def _normalize(text: str) -> str:
@@ -187,7 +198,8 @@ def format_web_context(
             f"em {consulted_at}."
         )
     lines = [
-        f'Resultados da busca na web para "{query}" (consultados em {consulted_at}):'
+        f'Resultados da busca na web para "{query}" (consultados em {consulted_at}):',
+        "Informe o domínio ou a URL de pelo menos uma fonte e cite o número entre colchetes:",
     ]
     for index, item in enumerate(results, start=1):
         lines.append(f"{index}. {item.title}")

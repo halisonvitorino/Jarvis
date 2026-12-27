@@ -73,7 +73,16 @@ def _watch_started(server: uvicorn.Server, done_file: Path | None) -> None:
 
 def _serve(app: object, done_file: Path | None = None) -> bool:
     """Serve uma instância do app. Retorna True quando o teste pediu reinício."""
-    config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning")
+    # O teste MS-20 pede o reinício com a página aberta. O WebSocket da
+    # página continua conectado e, sem prazo, o uvicorn espera essa conexão
+    # fechar para sempre. O prazo encerra a instância antiga e libera o reinício.
+    config = uvicorn.Config(
+        app,
+        host=HOST,
+        port=PORT,
+        log_level="warning",
+        timeout_graceful_shutdown=5,
+    )
     server = uvicorn.Server(config)
     triggered = threading.Event()
 

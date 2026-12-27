@@ -23,6 +23,7 @@ texto de exceção interna ou corpo de erro de provedor.
 | GET | `/api/vision/monitors` | — | `{available, count, monitors: [{index, left, top, width, height, primary}], combined}` |
 | POST | `/api/vision/capture` | `{monitor?, confirm, session_id?}` | `{image, width, height, format}` (PNG em base64); `monitor: 0` = todos os monitores combinados; `400`/`invalid_monitor` para índice inexistente |
 | GET | `/api/llm/status?session_id=` | — | `{provider, model, source}`: provedor e modelo ativos na sessão (`source` = `session` ou `default`) |
+| GET | `/api/web/status` | — | `{search_enabled, read_enabled, research_enabled, compare_enabled, save_enabled, search_max_results, read_timeout_seconds, read_max_bytes, read_max_chars, research_max_queries, research_max_pages, max_total_chars}` |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503`/`wake_word_unavailable` só quando o detector não pôde ser criado |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |

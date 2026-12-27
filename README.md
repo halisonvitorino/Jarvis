@@ -2,7 +2,7 @@
 
 Just A Rather Very Intelligent System - assistente pessoal local para Windows.
 
-Estado atual: **voz e visão básicas integradas**. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. O microfone do navegador envia áudio ao servidor. O servidor transcreve a fala e devolve o texto. A fala da resposta é sintetizada no servidor e reproduzida no navegador. A captura de tela exige confirmação. A visão multimodal funciona nos provedores que aceitam imagem. A captura de tela é pedida pela própria interface, com confirmação, e a Wake Word pode ser ligada por configuração e alternada na interface. A validação com um serviço e modelos IA reais ainda está pendente. Automação e agentes não estão implementados. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
+Estado atual: **voz e visão básicas integradas**. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. O microfone do navegador envia áudio ao servidor. O servidor transcreve a fala e devolve o texto. A fala da resposta é sintetizada no servidor e reproduzida no navegador. A captura de tela exige confirmação. A visão multimodal funciona nos provedores que aceitam imagem. A captura de tela é pedida pela própria interface, com confirmação, e a Wake Word pode ser ligada por configuração e alternada na interface. O controle do computador (Fase 5) está implementado e validado manualmente no Windows. A Fase 6 (Web Intelligence) está implementada com busca na web, data/hora, leitura de páginas, pesquisa aprofundada em várias fontes, comparação de fontes e descobertas na memória; essas capacidades ficam ligadas por padrão. Os agentes (Fase 9) não estão implementados. A validação com um serviço e modelos IA reais ainda está pendente. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
 
 ## Requisitos
 
@@ -92,9 +92,7 @@ cd ../..
 npx playwright test                     # E2E (sobe o servidor de teste)
 ```
 
-A suíte atual executa **229 casos** de backend (`pytest -q`, revalidado em
-07/12/2026), **35 casos** de frontend (`vitest run`) e **38 casos** E2E em 6
-specs (`playwright test`). O
+A suíte atual executa **545 casos** de backend (`pytest -q`, revalidado em 26/12/2026), **77 casos** de frontend (`vitest run`, 9 arquivos) e **76 casos** E2E em 8 specs (`npx playwright test --list` em 26/12/2026). O
 workflow `.github/workflows/tests.yml` roda backend, frontend e E2E em jobs
 separados e publica a contagem coletada/aprovada/falha/ignorada de cada
 execução. Os testes não exigem `.env`, chaves nem rede: em `dev` a aplicação
@@ -156,6 +154,16 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_WEB_SEARCH_BASE_URL`             | `https://lite.duckduckgo.com/lite/`                           | Endpoint da busca HTML (sem chave)                                  |
 | `JARVIS_WEB_SEARCH_TIMEOUT_SECONDS`      | `10`                                                          | Prazo da busca na web, em segundos                                  |
 | `JARVIS_WEB_SEARCH_MAX_RESULTS`          | `5`                                                           | Resultados usados por busca                                         |
+| `JARVIS_WEB_READ_ENABLED`                | `true`                                                        | Lê o conteúdo das páginas públicas                                  |
+| `JARVIS_WEB_READ_TIMEOUT_SECONDS`        | `8`                                                           | Prazo de cada download de página                                    |
+| `JARVIS_WEB_READ_MAX_BYTES`              | `1048576`                                                     | Limite de bytes lidos de cada página                                |
+| `JARVIS_WEB_READ_MAX_CHARS`              | `6000`                                                        | Limite de caracteres extraídos de cada página                       |
+| `JARVIS_WEB_RESEARCH_ENABLED`            | `true`                                                        | Liga a pesquisa aprofundada em várias consultas e fontes           |
+| `JARVIS_WEB_RESEARCH_MAX_QUERIES`        | `3`                                                           | Consultas derivadas por pergunta                                    |
+| `JARVIS_WEB_RESEARCH_MAX_PAGES`          | `3`                                                           | Páginas lidas por pesquisa                                          |
+| `JARVIS_WEB_MAX_TOTAL_CHARS`             | `12000`                                                       | Teto do texto de web no prompt                                      |
+| `JARVIS_WEB_COMPARE_ENABLED`             | `true`                                                        | Liga o modo de comparação de fontes                                 |
+| `JARVIS_WEB_SAVE_ENABLED`                | `true`                                                        | Permite salvar descobertas na memória pelo chat                     |
 | `JARVIS_AUTOMATION_MAX_DOWNLOAD_BYTES`   | `10485760`                                                    | Limite de cada download                                             |
 
 ## Controle do computador
@@ -167,7 +175,10 @@ desligada por padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true`. No chat,
 `abra a pasta <nome>` usam a mesma política. Mouse e teclado exigem
 também `JARVIS_AUTOMATION_INPUT_ENABLED=true`. O plano e a política de
 segurança estão em [docs/PHASE_5_PLAN.md](docs/PHASE_5_PLAN.md). O pacote
-opcional `pyautogui` vem no extra `automation`.
+opcional `pyautogui` vem no extra `automation`. A validação manual no Windows
+está em [test_plans/PHASE_5_EXECUTION_REPORT.md](test_plans/PHASE_5_EXECUTION_REPORT.md):
+59 casos executados em 16/12/2026, 58 aprovados (2 com ressalva) e nenhum
+defeito aberto.
 
 ## Busca na web e data/hora
 
@@ -177,6 +188,20 @@ Pedidos explícitos (`pesquise ...`, `busque na internet ...`) e assuntos atuais
 (jogos, notícias, cotações, previsão do tempo) disparam uma busca no DuckDuckGo
 HTML, sem chave de API, e os resultados entram no contexto do modelo. Falha de
 rede não derruba o turno. Desligue com `JARVIS_WEB_SEARCH_ENABLED=false`.
+Com `JARVIS_WEB_RESEARCH_ENABLED=true`, pedidos de pesquisa aprofundada
+(`pesquise a fundo ...`, `compare ...`, `pesquise em várias fontes ...`)
+rodam até 3 consultas, juntam resultados sem repetir URL e limitam a 2 URLs
+por domínio. As fontes saem numeradas (`[1]`, `[2]`, ...) e o prompt pede
+citação pelos números. Com `JARVIS_WEB_READ_ENABLED=true`, o JARVIS lê o
+conteúdo das páginas com `jarvis/integrations/page_reader.py`: valida o host
+em cada redirecionamento, recusa host local ou privado, limita bytes e
+caracteres e extrai o texto visível sem `script`, estilo ou navegação. Página
+que falha é ignorada sem derrubar o turno. Com `JARVIS_WEB_COMPARE_ENABLED=true`,
+o contexto agrupa as fontes e pede para apontar concordância e divergência com
+citação. Com `JARVIS_WEB_SAVE_ENABLED=true`, `salve essa pesquisa` grava a
+última resposta com consulta, resumo e URLs na memória e no índice vetorial.
+`GET /api/web/status` mostra as flags e os limites. O plano está em
+[docs/PHASE_6_PLAN.md](docs/PHASE_6_PLAN.md).
 
 ## Voz e visão
 

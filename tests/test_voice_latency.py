@@ -79,16 +79,6 @@ def test_primeiro_registro_do_marco_vence() -> None:
     assert trace.report()["total"] == 1000.0
 
 
-def _app(stt=None, tts=None, **kwargs):
-    return create_app(
-        manager=FakeChatManager(),
-        stt=stt or FakeSTT(),
-        tts=tts,
-        load_tts=False,
-        **kwargs,
-    )
-
-
 def _turno_de_voz(ws) -> list[dict]:
     enviar(ws, type="audio_start", sample_rate=16000, format="pcm16", session_id="sess-ok")
     enviar(
@@ -134,7 +124,13 @@ def test_turno_de_voz_loga_latencia_com_flag_ligada(make_client, caplog) -> None
 
 
 def test_turno_de_voz_nao_loga_com_flag_desligada(make_client, caplog) -> None:
-    app = _app(tts=FakeTTS(make_wav(0.08)))
+    app = create_app(
+        manager=FakeChatManager(),
+        stt=FakeSTT(),
+        tts=FakeTTS(make_wav(0.08)),
+        load_tts=False,
+        settings=_config(voice_latency_log=False),
+    )
     with caplog.at_level(logging.INFO, logger="jarvis.ui.routes_ws"):
         with abrir_ws(make_client(app)) as ws:
             receber(ws)

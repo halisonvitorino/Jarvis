@@ -110,6 +110,9 @@ Jarvis compreende informações visuais.
 
 # PHASE 5 - COMPUTER CONTROL
 
+Status: concluída e validada em 16/12/2026. A validação manual no Windows está
+em `test_plans/PHASE_5_EXECUTION_REPORT.md`.
+
 Objetivo:
 
 Permitir controlar o Windows.
@@ -128,6 +131,14 @@ Jarvis executa tarefas diretamente no computador.
 ---
 
 # PHASE 6 - WEB INTELLIGENCE
+
+Status: implementada conforme `docs/PHASE_6_PLAN.md`: busca web, data/hora,
+leitura de páginas, pesquisa aprofundada, múltiplas fontes, comparação e
+salvar descobertas na memória (flags novas ligadas por padrão).
+Validação manual concluída em 26/12/2026 (TC-01 a TC-16 e 10
+perguntas reais; falhas corrigidas e revalidadas no mesmo dia, ver
+`docs/PROGRESS.md`). A atualização da base de conhecimento além das
+descobertas salvas continua pendente.
 
 Objetivo:
 

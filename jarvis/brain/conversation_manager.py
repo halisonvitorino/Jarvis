@@ -31,11 +31,21 @@ from jarvis.integrations.provider_registry import (
     ProviderSpec,
     build_default_registry,
 )
+from jarvis.integrations.page_reader import PageReader
 from jarvis.integrations.web_search import (
     WebSearch,
     extract_search_query,
     format_web_context,
     needs_web_search,
+)
+from jarvis.integrations.web_research import (
+    WebResearch,
+    extract_save_topic,
+    extract_urls,
+    format_research_context,
+    is_compare_request,
+    is_save_discovery_command,
+    needs_deep_research,
 )
 from jarvis.memory import MemoryManager
 from jarvis.memory.memory_manager import PROFILE_KEY
@@ -50,6 +60,8 @@ AUTOMATION_PROVIDER = "automation"
 #: Rótulo do provedor usado em respostas locais (hora/data).
 LOCAL_PROVIDER = "local"
 LOCAL_MODEL = "relogio"
+#: Rótulo do provedor usado em respostas de descoberta salva (Fase 6).
+WEB_PROVIDER = "web"
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -143,6 +155,8 @@ class ConversationManager:
     command_handler: Any | None = None
     #: Busca na web (Fase 6). Opcional: os testes injetam um dublê.
     web_search: Any | None = None
+    #: Pesquisa aprofundada (Fase 6). Opcional: os testes injetam um dublê.
+    web_research: Any | None = None
     model_router: ModelRouter = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
@@ -206,6 +220,27 @@ class ConversationManager:
                 base_url=settings.web_search_base_url,
                 timeout=settings.web_search_timeout_seconds,
                 max_results=settings.web_search_max_results,
+            )
+
+        if (
+            self.web_research is None
+            and getattr(settings, "web_research_enabled", False)
+            and self.web_search is not None
+        ):
+            page_reader = None
+            if getattr(settings, "web_read_enabled", False):
+                page_reader = PageReader(
+                    timeout=settings.web_read_timeout_seconds,
+                    max_bytes=settings.web_read_max_bytes,
+                    max_chars=settings.web_read_max_chars,
+                )
+            self.web_research = WebResearch(
+                web_search=self.web_search,
+                page_reader=page_reader,
+                max_queries=settings.web_research_max_queries,
+                max_pages=settings.web_research_max_pages,
+                max_total_chars=settings.web_max_total_chars,
+                max_chars_per_page=settings.web_read_max_chars,
             )
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
@@ -438,13 +473,14 @@ class ConversationManager:
         relevant_memories = self._semantic_memories(message, history)
         if relevant_memories:
             history.append("memórias relevantes: " + " | ".join(relevant_memories))
-        web_context = self._web_search_context(message)
+        web_context, web_compare = self._web_context(message)
         prompt = self.prompt_builder.build_prompt(message, history)
         system_prompt = self.prompt_builder.build_system_prompt(
             profile=self._profile_context(),
             now_text=now_context(),
             web_context=web_context,
             voice_mode=voice_mode,
+            web_compare=web_compare,
         )
         return prompt, system_prompt
 
@@ -518,6 +554,8 @@ class ConversationManager:
             model = AUTOMATION_PROVIDER
         elif used_provider == LOCAL_PROVIDER:
             model = LOCAL_MODEL
+        elif used_provider == WEB_PROVIDER:
+            model = WEB_PROVIDER
         else:
             model = used_model or self.model_router.resolve_model(used_provider)
         self._remember_session_llm(session_key, used_provider, model)
@@ -559,14 +597,38 @@ class ConversationManager:
             return datetime_reply()
         return None
 
-    def _web_search_context(self, message: str) -> str:
-        """Resultados da busca na web para perguntas que precisam de dados atuais.
+    def _web_context(self, message: str) -> tuple[str, bool]:
+        """Contexto de web para o prompt e indicador de comparação (Fase 6).
 
-        Falha de rede ou de busca nunca derruba o turno: o contexto informa que
-        a busca não retornou resultados e o modelo continua a conversa.
+        Com a pesquisa aprofundada disponível e um pedido adequado, lê várias
+        fontes e numera as citações. Sem ela, usa a busca simples atual. Falha
+        de rede ou de página nunca derruba o turno: o modelo segue com o que
+        chegou.
         """
+        total_chars = int(getattr(self.settings, "web_max_total_chars", 12000))
+        compare_enabled = bool(getattr(self.settings, "web_compare_enabled", False))
+        if self.web_research is not None and needs_deep_research(message):
+            try:
+                result = self.web_research.run(message)
+                compare = (
+                    compare_enabled
+                    and is_compare_request(message)
+                    and bool(result.sources)
+                )
+                context = format_research_context(
+                    result,
+                    compare=compare,
+                    consulted_at=now_context(),
+                    max_total_chars=total_chars,
+                )
+                return context, compare
+            except Exception as exc:  # noqa: BLE001 - rede é melhor esforço
+                logger.warning(
+                    "Pesquisa aprofundada falhou (%s); seguindo com a busca simples.",
+                    type(exc).__name__,
+                )
         if self.web_search is None or not needs_web_search(message):
-            return ""
+            return "", False
         query = extract_search_query(message)
         results: list[Any] = []
         try:
@@ -576,7 +638,48 @@ class ConversationManager:
                 "Busca na web falhou (%s); seguindo sem resultados.",
                 type(exc).__name__,
             )
-        return format_web_context(query, results, now_context())
+        return format_web_context(query, results, now_context()), False
+
+    def _discovery_reply(self, session_key: str, message: str) -> str | None:
+        """Resposta do comando de salvar a última pesquisa (Fase 6).
+
+        Exige ``JARVIS_WEB_SAVE_ENABLED=true`` e um comando explícito. Sem a
+        flag ou sem comando, devolve ``None`` e o turno segue normal.
+        """
+        if not is_save_discovery_command(message):
+            return None
+        if not getattr(self.settings, "web_save_enabled", False):
+            return "O salvamento de descobertas está desligado. Nada foi gravado."
+        save_discovery = getattr(self.memory_manager, "save_discovery", None)
+        if not callable(save_discovery):
+            return None
+        session = self.session_manager.get_session(session_key)
+        summary = ""
+        last_user = ""
+        for item in reversed(session.messages):
+            if item.role == "assistant" and not summary:
+                summary = str(item.content or "").strip()
+            elif item.role == "user" and not last_user:
+                last_user = str(item.content or "").strip()
+            if summary and last_user:
+                break
+        if not summary or not (
+            needs_web_search(last_user) or needs_deep_research(last_user)
+        ):
+            return "Não há pesquisa nesta sessão para salvar."
+        query = extract_save_topic(message) or last_user or summary[:80]
+        sources = extract_urls(summary)
+        for url in extract_urls(last_user):
+            if url not in sources:
+                sources.append(url)
+        try:
+            save_discovery(query=query, summary=summary, sources=sources)
+        except Exception as exc:  # noqa: BLE001 - memória é opcional
+            logger.warning(
+                "Falha ao salvar a descoberta (%s).", type(exc).__name__
+            )
+            return "Não foi possível salvar a descoberta."
+        return f'Salvei a descoberta sobre "{query}" na memória.'
 
     def _automation_reply(self, session_key: str, message: str) -> str | None:
         """Resposta de um comando de automação, ou ``None`` para o provedor.
@@ -619,6 +722,17 @@ class ConversationManager:
                     message,
                     local_reply,
                     LOCAL_PROVIDER,
+                    request_key,
+                )
+
+            discovery_reply = self._discovery_reply(session_key, message)
+            if discovery_reply is not None:
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    message,
+                    discovery_reply,
+                    WEB_PROVIDER,
                     request_key,
                 )
 
@@ -803,6 +917,22 @@ class ConversationManager:
                         message,
                         local_reply,
                         LOCAL_PROVIDER,
+                        request_key,
+                    ),
+                }
+                return
+
+            discovery_reply = self._discovery_reply(session_key, message)
+            if discovery_reply is not None:
+                yield {"type": "delta", "text": discovery_reply}
+                yield {
+                    "type": "done",
+                    "result": self._finalize_turn(
+                        session_id,
+                        session_key,
+                        message,
+                        discovery_reply,
+                        WEB_PROVIDER,
                         request_key,
                     ),
                 }

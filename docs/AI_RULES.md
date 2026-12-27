@@ -73,3 +73,18 @@ Sempre propor:
 - melhorias
 - refatorações
 - otimizações quando identificar oportunidades.
+
+---
+
+# Regra de entrega: testes manuais
+
+Depois de toda implementação nova, criar um plano de teste manual para o usuário validar.
+
+O plano fica em `test_plans/PHASE_<N>_<NOME>.md` e contém:
+
+- Pré-requisitos: flags, `.env`, provedor de modelo e comandos para iniciar o app.
+- Casos de teste numerados (`TC-01`, ...) com passos e resultado esperado.
+- Tabela de registro de resultado (data, aprovado/reprovado, observação).
+
+O plano manual é parte da entrega. Não fechar a implementação sem ele.
+Atualizar o plano quando o comportamento mudar.

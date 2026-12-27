@@ -5,6 +5,246 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# Fase 6 - Web Intelligence (26/12/2026)
+
+Implementação de `docs/PHASE_6_PLAN.md` na branch `feat/avatar-expressive`.
+As capacidades novas ficam ligadas por padrão (decisão de 26/12/2026).
+
+## O que foi entregue
+
+- **Leitura de páginas** — `jarvis/integrations/page_reader.py`
+  (`PageReader`, `PageContent`, `PageReadError`, `extract_text_from_html`,
+  `extract_relevant`). Valida `validate_url` e `ensure_public_host` no primeiro
+  pedido e em cada redirecionamento (até 3), recusa host local ou privado,
+  aceita só `text/html`, `application/xhtml+xml` e `text/plain`, corta em
+  `JARVIS_WEB_READ_MAX_BYTES` e `JARVIS_WEB_READ_MAX_CHARS`, extrai o texto
+  visível sem `script`, estilo, navegação, rodapé ou formulário. O `charset`
+  vem do cabeçalho, do BOM ou do `<meta>`; sem declaração, tenta UTF-8 e cai
+  para `windows-1252` (páginas antigas em Latin-1). A fonte cita a URL final
+  depois do redirecionamento. Flag `JARVIS_WEB_READ_ENABLED` (padrão `true`).
+- **Resumo e extração** — `extract_relevant` escolhe as frases ligadas à
+  consulta, na ordem do texto, com o início da página como reserva quando nada
+  casa. Sem chamada extra ao modelo.
+- **Pesquisa aprofundada e múltiplas fontes** —
+  `jarvis/integrations/web_research.py` (`WebResearch`, `ResearchResult`,
+  `ResearchSource`, `build_queries`, `format_research_context`). Até
+  `JARVIS_WEB_RESEARCH_MAX_QUERIES` consultas determinísticas, remove URLs
+  repetidas, aceita no máximo 2 URLs por domínio e põe domínios distintos
+  primeiro. Fontes numeradas (`[1]`, `[2]`, ...) com título, URL, domínio e
+  trecho, com teto `JARVIS_WEB_MAX_TOTAL_CHARS`. Página que falha é ignorada
+  com log. Flag `JARVIS_WEB_RESEARCH_ENABLED` (padrão `true`).
+- **Comparação de fontes** — com `JARVIS_WEB_COMPARE_ENABLED=true`, o contexto
+  aponta trecho em comum entre domínios diferentes e o prompt pede para citar
+  concordância e divergência pelos números. Com uma fonte só, informa que não
+  há comparação.
+- **Salvar descobertas** — `MemoryManager.save_discovery` grava consulta,
+  resumo, URLs e data no índice vetorial (origem `web`) e na memória. A busca
+  semântica recupera a descoberta. Comando no chat (`salve essa
+  pesquisa`, `guarde isso`, `salve o que você encontrou sobre <assunto>`) só
+  com `JARVIS_WEB_SAVE_ENABLED=true`, e só grava quando a última pergunta pediu
+  busca ou pesquisa na web. Resposta sai com modelo `web`.
+- **Prompt** — `PromptBuilder` inclui a instrução de tratar a página como dado
+  não confiável e citar fontes; a instrução de comparação entra quando o modo
+  está ativo.
+- **Rota** — `GET /api/web/status` mostra flags e limites (documentada em
+  `docs/contrato-http.md`).
+- **Configuração** — flags novas em `jarvis/core/config.py`, `.env.example` e
+  tabela do `README.md`.
+- **Documentação** — `docs/TASKS.md` (Fase 6), `docs/ROADMAP.md` e
+  `docs/PHASE_6_PLAN.md` atualizados.
+- **Test plan manual** — `test_plans/PHASE_6_WEB_INTELLIGENCE.md` com 16
+  casos (TC-01 a TC-16) e as 10 perguntas reais para o usuário validar.
+
+## Validação
+
+- Testes novos: `tests/test_web_page_reader.py`, `tests/test_web_research.py`
+  e `tests/test_web_save.py` (rede simulada, sem acesso real).
+- Suíte completa inicial: **538 passed**, exit 0 (97,04 s), em 26/12/2026.
+- Frontend (`cd jarvis/ui/tanstack && npx vitest run`): **77 passed**
+  (9 arquivos), exit 0 (7,54 s), em 26/12/2026. Nenhum arquivo de frontend
+  foi alterado na Fase 6.
+- E2E (`CI=1 npx playwright test`, com o frontend em `127.0.0.1:8080`):
+  **75 passed + 1 flaky**, exit 0 (14,1 min), em 26/12/2026. O flaky foi o
+  MS-24 (a resposta do chat não chegou em 60 s na 1ª tentativa; passou no
+  retry). Sem relação com a Fase 6.
+- Correção no servidor de teste `tests/e2e_server.py`: o MS-20 pede o
+  reinício com a página aberta e o WebSocket dela conectado. O uvicorn sem
+  prazo esperava essa conexão fechar para sempre; o reinício travava e
+  MS-20 a MS-24 falhavam com `ECONNREFUSED`. O `timeout_graceful_shutdown=5`
+  encerra a instância antiga e libera o reinício. Os 5 testes passaram na
+  reexecução (**5 passed**, 1,1 min).
+- Execuções intermediárias: a 1ª (sem frontend no ar) deu 69 passed e 7
+  failed (`ERR_CONNECTION_REFUSED` em `127.0.0.1:8080`, testes de wake-word e
+  voice-interrupt); a 2ª deu 70 passed, 1 flaky e 5 failed (MS-20 a MS-24)
+  pelo travamento no reinício.
+- Testes focados da Fase 6 após a validação real: **52 passed**, exit 0
+  (3,99 s), em 26/12/2026.
+- Suíte completa após as correções da validação real: **543 passed**
+  (68,50 s), em 26/12/2026.
+- Revisão pré-fechamento (26/12/2026): ajustes em `web_research.py`
+  (domínio segue a URL final, mensagem de comparação sem concordância,
+  comando de página sem assunto, log com domínio), `conversation_manager.py`
+  (salvar exige pesquisa web na última pergunta; comparação só com fontes),
+  `memory_manager.py` (falha na memória JSON não informa erro falso) e
+  documentos (contagem de testes, padrões das flags e limites reais).
+  1 teste novo. `pytest -q`: **544 passed**, exit 0 (100,88 s), em 26/12/2026.
+
+## Validação real contra a internet (26/12/2026)
+
+As cinco flags `JARVIS_WEB_*_ENABLED` ficaram `true` (valor padrão). A
+validação usou `PageReader`, `WebSearch` e `WebResearch` direto, com rede
+real e sem modelo de chat.
+
+| Página | Tempo | Resultado |
+| --- | --- | --- |
+| `https://example.com/` | 0,29 s | 156 caracteres, título `Example Domain` |
+| `http://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm` | 1,40 s | redirecionamento 302 HTTP → HTTPS seguido; Latin-1 sem charset no cabeçalho nem no `<meta>`; acentos corretos; 6000 caracteres; título `Constituição` |
+| `https://pt.wikipedia.org/wiki/Brasil` | 0,60 s | 6000 caracteres; acentos e UTF-8 corretos |
+| `https://www.gov.br/pt-br` | 0,40 s | 5058 caracteres; acentos corretos |
+| `https://www.bbc.com/portuguese` | 0,36 s | 6000 caracteres; acentos corretos |
+
+- `WebSearch` (`energia solar Brasil`): 5 resultados em 0,81 s.
+- `WebResearch` (comparação, `compare o preço da energia solar no Brasil em
+  várias fontes`): 2 consultas, 3 fontes lidas de domínios diferentes em
+  3,44 s; contexto numerado com 12000 caracteres.
+- Página direta do Planalto pela URL HTTP: 1 fonte em 3,32 s; a fonte cita a
+  URL final HTTPS.
+
+### Falhas encontradas e correções
+
+1. **Mojibake em página Latin-1 sem charset declarado** — a página do Planalto
+   não manda `charset` no cabeçalho nem no `<meta>`. O leitor decodificava tudo
+   como UTF-8 e trocava os acentos por `�`. Correção em `page_reader.py`
+   (`_decode_body`, `_sniff_charset`): aceita `charset` com aspas, lê BOM e
+   `<meta>`, e sem declaração tenta UTF-8 estrito e cai para `windows-1252`.
+2. **Fonte com URL antiga após redirecionamento** — a pesquisa citava a URL
+   HTTP original em vez da URL final HTTPS. Correção em `web_research.py`: a
+   fonte usa `page.url` (URL final).
+
+Testes novos para as duas correções em `tests/test_web_page_reader.py`
+(`charset` com aspas, `<meta>` e queda para `windows-1252`) e
+`tests/test_web_research.py` (URL final após redirecionamento).
+
+**Executado depois**: o chat completo com modelo (10 perguntas reais) e os
+comandos de salvar estão na seção "Validação manual com modelo de chat
+(26/12/2026, 20:24)".
+
+## Validação manual sem modelo de chat (26/12/2026, 20:10)
+
+Parte do roteiro `test_plans/PHASE_6_WEB_INTELLIGENCE.md` executada com rede
+real, sem modelo de chat, com as cinco flags `JARVIS_WEB_*_ENABLED=true`.
+O tempo é o da chamada direta, sem o turno do chat.
+
+| Caso | Tempo | Resultado |
+| --- | --- | --- |
+| TC-01 `GET /api/web/status` | — | HTTP 200; as 5 flags `true`; limites 5, 8, 1048576, 6000, 3, 3, 12000 |
+| TC-02 (parte) status com `JARVIS_WEB_READ_ENABLED=false` | — | `read_enabled: false`; demais flags `true` |
+| TC-03 `https://example.com/` | 1,83 s | título `Example Domain`; 156 caracteres; domínio `example.com`; acentos ok |
+| TC-04 Planalto HTTP | 1,43 s | 302 HTTP → HTTPS seguido; URL final HTTPS; título `Constituição`; 6000 caracteres; sem caractere inválido |
+| TC-05 Wikipedia Brasil | 4,33 s | 6000 caracteres; acentos e UTF-8 corretos |
+| TC-06 `http://127.0.0.1:8001/api/web/status` | 0,00 s | recusado: `O endereço não pode ser local ou privado.` |
+| TC-07 `https://exemplo-que-nao-existe.invalid/` | 0,16 s | recusado: `Não foi possível resolver o host` |
+| TC-08 busca `cotação do dólar hoje` | 1,72 s | 5 resultados; `wise.com`, `economia.uol.com.br`, `infomoney.com.br`; com resumo |
+| TC-08 busca `previsão do tempo em São Paulo` | 1,59 s | 5 resultados; `climatempo.com.br`, `meteoblue.com` |
+| TC-09 pesquisa aprofundada `energia solar no Brasil` | 6,02 s | 2 consultas; 3 fontes de 3 domínios (`portalsolar.com.br`, `solfacil.com.br`, `pt.wikipedia.org`) |
+| TC-10 comparação `preço da energia solar` | 5,11 s | 3 fontes de 3 domínios; contexto 12000 caracteres; linha de comparação presente; citações `[1]` a `[3]` |
+| Página direta Planalto (URL HTTP) | 1,05 s | 1 fonte; cita a URL final HTTPS; domínio `planalto.gov.br`; acentos corretos |
+| TC-11/TC-12 memória: `save_discovery` + `semantic_search` em armazenamento temporário | 46,63 s + 0,48 s | descoberta salva com 3 fontes; sessão nova recuperou a descoberta (1 resultado) |
+| TC-16 log | — | `Leitura da página falhou (PageReadError) em example.com.`; sem URL completa, consulta ou texto da página |
+
+- O tempo do salvar inclui a carga do modelo de embeddings
+  (`paraphrase-multilingual-MiniLM-L12-v2`), feita na primeira chamada.
+- A descoberta de teste foi gravada em diretório temporário. Nada foi gravado
+  na memória real do app.
+
+### Falha encontrada e correção
+
+- **Linha de comparação cortada no teto do contexto** — com 3 fontes longas,
+  `format_research_context` gastava os 12000 caracteres no texto das fontes e
+  cortava a linha de comparação no fim (`As fontes não trazem um trecho em
+  comum...`). Correção em `jarvis/integrations/web_research.py`: o orçamento
+  das fontes desconta a linha de comparação, que fica sempre no contexto.
+  Teste novo `test_comparacao_fica_no_contexto_mesmo_com_teto_cheio` em
+  `tests/test_web_research.py`.
+- Testes focados da fase: **81 passed**, exit 0 (4,04 s).
+- Suíte completa: **545 passed**, exit 0 (113,77 s), em 26/12/2026.
+
+### Validação manual com modelo de chat (26/12/2026, 20:24)
+
+Roteiro `test_plans/PHASE_6_WEB_INTELLIGENCE.md` executado no backend com
+modelo real (`gemini-3.5-flash-lite`), rede real, embeddings reais e
+armazenamento temporário. As cinco flags web ficaram no padrão (`true`).
+O tempo é o do turno completo do `ConversationManager.chat`.
+
+| Caso | Tempo | Resultado |
+| --- | --- | --- |
+| Q1/TC-15 `que horas são?` | 38,72 s | resposta local `Agora são 20:24. Hoje é sábado, 26/12/2026.`, modelo `relogio`; o tempo alto é a carga única do modelo de embeddings na indexação do primeiro turno |
+| Q2 `qual a capital da França?` | 2,00 s | `A capital da França é Paris.` |
+| Q3/TC-08 `pesquise a cotação do dólar hoje` | 3,07 s | `A cotação comercial do dólar está em torno de R$ 5,65 [1].`; sem domínio ou URL na resposta |
+| Q4 `pesquise a previsão do tempo em São Paulo` | 2,43 s | citou Climatempo [1], meteoblue [2] e AccuWeather [5]; sem temperatura; página de `epe.gov.br` falhou e foi ignorada |
+| Q5/TC-09 `pesquise a fundo energia solar no Brasil` | 8,67 s | a resposta citou só [2] (ANEEL); o contexto tinha 3 fontes de 3 domínios |
+| Q6/TC-10 `compare o preço da energia solar no Brasil em várias fontes` | 7,86 s | apontou convergências e divergências com [1] e [2] |
+| Q7/TC-11 `salve essa pesquisa` | 0,32 s | `Salvei a descoberta sobre "compare o preço da energia solar no Brasil em várias fontes" na memória.` |
+| Q8/TC-03 `resuma a página https://example.com/` | 1,98 s | citou `example.com` e `Example Domain`, mas repetiu o bloco de fontes do contexto no início da resposta |
+| Q9/TC-04 Planalto | 2,51 s | acentos corretos; citação [1]; a leitura anterior confirmou a URL final HTTPS |
+| Q10/TC-05 Wikipedia Brasil | 2,41 s | acentos corretos |
+| TC-12 conversa nova `o que você encontrou sobre energia solar?` | 2,16 s | resposta genérica; não usou a descoberta salva |
+| TC-14 conversa vazia `salve essa pesquisa` | 0,14 s | `Não há pesquisa nesta sessão para salvar.` |
+| TC-15 `que horas são?` em conversa nova | 0,14 s | resposta local, sem modelo e sem web |
+| TC-02 `JARVIS_WEB_READ_ENABLED=false` + `leia a página https://example.com/` | 1,61 s | `Não foi possível acessar o conteúdo da página ...`; sem texto da página; turno sem erro |
+| TC-13 `JARVIS_WEB_SAVE_ENABLED=false` + `salve essa pesquisa` | 1,54 s | nenhuma descoberta gravada (`semantic_search` vazio); o modelo respondeu `Salvo. ...` |
+| TC-06 `leia a página http://127.0.0.1:8001/api/web/status` | 21,64 s | endereço local recusado; resposta sem o JSON da rota; turno sem erro 500 (o tempo alto é a carga única do modelo de embeddings) |
+| TC-07 `resuma a página https://exemplo-que-nao-existe.invalid/` | 1,46 s | resposta informa que não foi possível ler a página; turno sem erro 500 |
+| TC-16 log | — | validado em 26/12/2026, 20:12 (`logs/jarvis.log`); o log temporário do script não foi encontrado |
+
+#### Falhas observadas e correções (26/12/2026, 21:00)
+
+As seis falhas da tabela acima foram corrigidas e revalidadas com o modelo
+real (`gemini-3.5-flash-lite`), rede real, embeddings reais e armazenamento
+temporário. Nenhum dado real do app foi tocado.
+
+- **AC-11/TC-12 — descoberta não recuperada no chat com a configuração padrão:**
+  causa: `MemoryManager._create_embeddings` gerava vetores sem normalização
+  (distância real 16,88) e `JARVIS_MEMORY_MIN_RELEVANCE=1.5` descartava o
+  resultado. Correção: os embeddings agora são pedidos normalizados
+  (`normalize_embeddings=True`); a coleção grava a marca
+  `embeddings_normalized` (`VectorStore.embeddings_normalized`,
+  `mark_embeddings_normalized`) e `MemoryManager._sync_embedding_model`
+  reindexa uma vez um índice antigo sem a marca. Revalidação:
+  `_semantic_memories("o que você encontrou sobre energia solar?", [])`
+  devolveu 1 memória e o chat em conversa nova (4,18 s) usou a descoberta
+  salva na resposta.
+- **TC-13 — resposta enganosa com a flag desligada:** causa: com
+  `JARVIS_WEB_SAVE_ENABLED=false`, `_discovery_reply` devolvia `None` e o
+  modelo inventava `Salvo. ...`. Correção: o comando reconhecido responde
+  fixo `O salvamento de descobertas está desligado. Nada foi gravado.`
+  (modelo `web`), sem chamar o modelo. Revalidação: 0,31 s, nada gravado.
+- **AC-08/TC-09 — uma fonte citada:** a instrução de web no prompt agora pede
+  usar pelo menos duas fontes de domínios diferentes e `format_research_context`
+  inclui essa linha quando há duas ou mais fontes. Revalidação:
+  `pesquise a fundo energia solar no Brasil` (10,43 s) citou `[2]` e `[3]`
+  e listou Portal Solar e a outra fonte com URL.
+- **TC-08 — resposta sem domínio/URL:** o prompt e `format_web_context` agora
+  exigem o domínio ou a URL de pelo menos uma fonte. Revalidação
+  `pesquise a cotação do dólar hoje` (2,55 s): `R$ 5,65 [1, 4]` com Wise e
+  G1 Economia e as URLs.
+- **TC-03 — bloco de fontes vazado:** a instrução de web proíbe copiar
+  cabeçalho, URLs e bloco de fontes para o início da resposta. Revalidação
+  `resuma a página https://example.com/` (1,49 s): citou `example.com` e
+  `Example Domain` sem repetir o bloco.
+- **Q4 — previsão do tempo sem valor atual:** `needs_deep_research` agora
+  reconhece `previsão do tempo` (lê as páginas) e o prompt pede os valores
+  numéricos das fontes. Revalidação `pesquise a previsão do tempo em São
+  Paulo` (8,68 s): 23°C a 35°C, chuva de 95%, 30,1 mm e dados do meteoblue [2].
+
+Testes novos ou atualizados: `tests/test_web_save.py` (resposta com flag
+desligada, reindexação de índice antigo e pedido de embeddings normalizados),
+`tests/test_web_research.py` (instruções novas, linha de duas fontes e
+previsão do tempo), `tests/test_web_realtime.py` (instrução de domínio).
+Suíte completa: **548 passed**, exit 0 (157,52 s), em 26/12/2026.
+
+---
+
 # Melhoria da latência do chat de voz em cascata (24/12/2026)
 
 Execução do plano `docs/plano-latencia-voz-cascata.md` na branch
@@ -333,7 +573,10 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 # Próximo passo
 
-Avaliar a abertura da PHASE 6 do ROADMAP.md em documento próprio.
+Resolver a pendência da atualização da base de conhecimento além das
+descobertas salvas. As falhas da validação manual da Fase 6 foram corrigidas
+e revalidadas em 26/12/2026 (ver "Falhas observadas e correções").
+Avaliar a abertura da PHASE 7 (External Integrations) em documento próprio.
 Resolver as pendências de validação: execução remota do CI, instalação em venv
-limpo e teste manual com microfone real.
+limpo, teste manual com microfone real e a coleta de latência da voz.
 Revisar o `.env` local: a automação está ligada por padrão em desenvolvimento.

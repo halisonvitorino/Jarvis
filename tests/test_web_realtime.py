@@ -134,6 +134,7 @@ def test_contexto_web_para_prompt() -> None:
     assert "Título" in text
     assert "https://example.com" in text
     assert "Resumo útil" in text
+    assert "Informe o domínio ou a URL" in text
     assert "Nenhum resultado" in format_web_context("x", [], "23/12/2026 10:00")
 
 

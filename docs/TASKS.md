@@ -226,8 +226,11 @@ escopo daquela rodada.
 Objetivo:
 Controlar o Windows como um usuário humano.
 
-Status: primeira rodada implementada em `jarvis/automation/` e
+Status: concluída e validada. Primeira rodada implementada em `jarvis/automation/` e
 `jarvis/ui/routes_automation.py`. Plano em `docs/PHASE_5_PLAN.md`.
+Validação manual no Windows em 16/12/2026: 59 casos executados, 58 aprovados
+(2 com ressalva) e nenhum defeito aberto; evidências em
+`test_plans/PHASE_5_EXECUTION_REPORT.md`.
 A automação fica desligada por padrão (`JARVIS_AUTOMATION_ENABLED=false`).
 
 ## Sistema
@@ -261,22 +264,29 @@ A automação fica desligada por padrão (`JARVIS_AUTOMATION_ENABLED=false`).
 Objetivo:
 Permitir pesquisa e raciocínio usando dados da internet.
 
+Status: implementada conforme `docs/PHASE_6_PLAN.md`, com as flags novas
+ligadas por padrão. Validação manual concluída em 26/12/2026 (TC-01 a TC-16
+e 10 perguntas reais; falhas corrigidas e revalidadas no mesmo dia, ver
+`docs/PROGRESS.md`). Falta a atualização da base de conhecimento além das
+descobertas salvas.
+
 ## Pesquisa
 
-- [ ] Pesquisa web
-- [ ] Pesquisa aprofundada
-- [ ] Busca em múltiplas fontes
+- [x] Pesquisa web - `jarvis/integrations/web_search.py` busca no HTML do DuckDuckGo sem chave; pedidos explícitos (`pesquise ...`, `busque na internet ...`) e assuntos atuais disparam a busca e os resultados entram no contexto do modelo; falha de rede não derruba o turno; flag `JARVIS_WEB_SEARCH_ENABLED` (padrão `true`)
+- [x] Data/hora atuais - perguntas de hora e data são respondidas pelo relógio local sem chamar o modelo, e o prompt do sistema recebe data e hora atuais em toda conversa
+- [x] Pesquisa aprofundada - `jarvis/integrations/web_research.py` reconhece pedidos explícitos (`pesquise a fundo ...`, `compare ...`, `resuma a página <url>`) com `JARVIS_WEB_RESEARCH_ENABLED=true`; gera até `JARVIS_WEB_RESEARCH_MAX_QUERIES` consultas determinísticas
+- [x] Busca em múltiplas fontes - junta os resultados das consultas, remove URLs repetidas, aceita no máximo 2 URLs por domínio e numera as fontes (`[1]`, `[2]`, ...) para citação
 
 ## Processamento
 
-- [ ] Resumo de páginas
-- [ ] Extração de informações
-- [ ] Comparação de fontes
+- [x] Resumo de páginas - `jarvis/integrations/page_reader.py` lê páginas públicas com `JARVIS_WEB_READ_ENABLED=true`; valida o host em cada redirecionamento, recusa host local ou privado, limita bytes e caracteres e extrai o texto visível sem `script`, estilo ou navegação
+- [x] Extração de informações - `extract_relevant` escolhe as frases ligadas à consulta, na ordem do texto, com o início da página como reserva quando nada casa
+- [x] Comparação de fontes - com `JARVIS_WEB_COMPARE_ENABLED=true`, o contexto agrupa as fontes, aponta trecho em comum entre domínios diferentes e pede citação pelos números; com uma fonte só, informa que não há comparação
 
 ## Aprendizado
 
-- [ ] Salvar descobertas relevantes
-- [ ] Atualizar base de conhecimento
+- [x] Salvar descobertas relevantes - com `JARVIS_WEB_SAVE_ENABLED=true`, `salve essa pesquisa` grava consulta, resumo, URLs e data em `MemoryManager.save_discovery`; a entrada vai para o índice vetorial (origem `web`) e para a memória, e a busca semântica a recupera
+- [ ] Atualizar base de conhecimento - as descobertas salvas entram na busca semântica; falta um fluxo próprio para curar e atualizar conhecimento consolidado
 
 ---
 

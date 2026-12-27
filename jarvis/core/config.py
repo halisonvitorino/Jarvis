@@ -165,6 +165,18 @@ class Settings(BaseSettings):
     web_search_base_url: str = Field(default="https://lite.duckduckgo.com/lite/")
     web_search_timeout_seconds: float = Field(default=10.0, gt=0)
     web_search_max_results: int = Field(default=5, ge=1, le=10)
+    # Leitura do conteúdo das páginas (Fase 6). Ligada por padrão.
+    web_read_enabled: bool = Field(default=True)
+    web_read_timeout_seconds: float = Field(default=8.0, gt=0)
+    web_read_max_bytes: int = Field(default=1_048_576, ge=1)
+    web_read_max_chars: int = Field(default=6000, ge=100)
+    # Pesquisa aprofundada, comparação e descobertas (Fase 6). Ligadas por padrão.
+    web_research_enabled: bool = Field(default=True)
+    web_research_max_queries: int = Field(default=3, ge=1, le=10)
+    web_research_max_pages: int = Field(default=3, ge=1, le=10)
+    web_max_total_chars: int = Field(default=12000, ge=500)
+    web_compare_enabled: bool = Field(default=True)
+    web_save_enabled: bool = Field(default=True)
 
     # Wake Word (D-021). O detector existe sempre; a escuta começa desligada.
     wake_word_enabled: bool = Field(default=False)

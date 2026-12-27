@@ -149,6 +149,25 @@ class VectorStore:
                 f"({type(exc).__name__})."
             ) from exc
 
+    def embeddings_normalized(self) -> bool:
+        """True quando a coleção foi marcada com vetores normalizados."""
+        metadata = self.collection.metadata or {}
+        return bool(metadata.get("embeddings_normalized"))
+
+    def mark_embeddings_normalized(self) -> None:
+        """Marca a coleção como reindexada com vetores normalizados."""
+        metadata = dict(self.collection.metadata or {})
+        if metadata.get("embeddings_normalized"):
+            return
+        metadata["embeddings_normalized"] = True
+        try:
+            self.collection.modify(metadata=metadata)
+        except Exception as exc:  # pylint: disable=broad-except
+            raise MemoryStoreError(
+                "Falha ao marcar os embeddings normalizados "
+                f"({type(exc).__name__})."
+            ) from exc
+
     def delete_items(
         self,
         ids: Optional[List[str]] = None,

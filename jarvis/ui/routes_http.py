@@ -334,6 +334,24 @@ def build_http_router(
             "source": "default",
         }
 
+    @router.get("/api/web/status")
+    def web_status() -> dict[str, Any]:
+        """Estado e limites das capacidades de web (Fase 6)."""
+        return {
+            "search_enabled": current_settings.web_search_enabled,
+            "read_enabled": current_settings.web_read_enabled,
+            "research_enabled": current_settings.web_research_enabled,
+            "compare_enabled": current_settings.web_compare_enabled,
+            "save_enabled": current_settings.web_save_enabled,
+            "search_max_results": current_settings.web_search_max_results,
+            "read_timeout_seconds": current_settings.web_read_timeout_seconds,
+            "read_max_bytes": current_settings.web_read_max_bytes,
+            "read_max_chars": current_settings.web_read_max_chars,
+            "research_max_queries": current_settings.web_research_max_queries,
+            "research_max_pages": current_settings.web_research_max_pages,
+            "max_total_chars": current_settings.web_max_total_chars,
+        }
+
     @router.get("/api/voice/wake-word")
     def wake_word_status() -> dict[str, Any]:
         """Estado da Wake Word sem iniciar captura (D-021)."""
