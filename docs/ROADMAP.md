@@ -51,6 +51,10 @@ Usuário conversa com Jarvis via texto.
 
 # PHASE 2 - MEMORY SYSTEM
 
+Status: concluída em 30/12/2026. Preferências pessoais e base de conhecimento
+(projetos, documentos, rotinas e conhecimentos aprendidos) implementadas em
+`jarvis/memory/knowledge_base.py` e no `MemoryManager`.
+
 Objetivo:
 
 Permitir memória persistente.
@@ -137,8 +141,9 @@ leitura de páginas, pesquisa aprofundada, múltiplas fontes, comparação e
 salvar descobertas na memória (flags novas ligadas por padrão).
 Validação manual concluída em 26/12/2026 (TC-01 a TC-16 e 10
 perguntas reais; falhas corrigidas e revalidadas no mesmo dia, ver
-`docs/PROGRESS.md`). A atualização da base de conhecimento além das
-descobertas salvas continua pendente.
+`docs/PROGRESS.md`). A atualização da base de conhecimento consolidada foi
+concluída em 30/12/2026: `refresh_knowledge_base`, comando no chat e
+`POST /api/knowledge/refresh`.
 
 Objetivo:
 

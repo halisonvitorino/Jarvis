@@ -20,6 +20,7 @@ Contratos importantes:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime
 from threading import Lock
@@ -28,6 +29,7 @@ from uuid import uuid4
 
 from jarvis.core.config import get_settings
 from jarvis.memory import MemoryStore
+from jarvis.memory.knowledge_base import KnowledgeBase
 from jarvis.memory.vector_store import MemorySearchTimeout, MemoryStoreError, VectorStore
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,13 @@ DISCOVERY_ORIGIN = "web"
 DISCOVERY_SESSION = "web_discoveries"
 #: Teto do resumo guardado em uma descoberta.
 MAX_DISCOVERY_SUMMARY_CHARS = 2000
+
+#: Origem das entradas da base de conhecimento no indice vetorial.
+KNOWLEDGE_ORIGIN = "knowledge"
+#: Sessao logica da base de conhecimento no indice vetorial.
+KNOWLEDGE_SESSION = "knowledge_base"
+#: Teto do bloco da base de conhecimento enviado ao modelo.
+KNOWLEDGE_CONTEXT_MAX_CHARS = 600
 
 #: Modelo de embeddings padrão: multilíngue (384 dimensões), bom em português.
 DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -117,6 +126,27 @@ def warm_up_embeddings(model_name: Optional[str] = None) -> bool:
     return True
 
 
+_DISCOVERY_DOCUMENT = re.compile(
+    r"^Descoberta web \((?P<saved_at>[^)]*)\) — (?P<query>.*?): (?P<body>.*)$"
+)
+
+
+def _parse_discovery_document(document: str) -> tuple[str, str, str] | None:
+    """Separa consulta, resumo e fontes do texto gravado por ``save_discovery``."""
+    match = _DISCOVERY_DOCUMENT.match(str(document or ""))
+    if match is None:
+        return None
+    query = match.group("query").strip()
+    body = match.group("body")
+    summary, separator, sources = body.rpartition(" Fontes: ")
+    if not separator:
+        summary, sources = body, ""
+    summary = summary.strip()
+    if not query or not summary:
+        return None
+    return query, summary, sources.strip()
+
+
 class MemoryManager:
     """Facade for MemoryStore integration with ConversationManager."""
 
@@ -133,6 +163,7 @@ class MemoryManager:
         embedding_model: Optional[str] = None,
     ) -> None:
         self.memory = MemoryStore(storage_dir)
+        self.knowledge = KnowledgeBase(self.memory.storage_dir)
         # Injeção explícita: o caminho vem da configuração do app (C-01/N1).
         self.chroma_db_path = chroma_db_path
         self._vector_store = vector_store
@@ -418,10 +449,11 @@ class MemoryManager:
         return profile
 
     def forget_all_memories(self) -> int:
-        """Apaga o índice vetorial do usuário e devolve quantos itens existiam.
+        """Apaga o índice vetorial e a base de conhecimento do usuário.
 
-        O histórico do SQLite não é apagado: ele pertence ao ``SessionManager``
-        e só é removido por uma ação explícita da sessão.
+        Devolve quantos itens existiam no índice. O histórico do SQLite não é
+        apagado: ele pertence ao ``SessionManager`` e só é removido por uma
+        ação explícita da sessão.
         """
         try:
             items = self.vs
@@ -430,6 +462,7 @@ class MemoryManager:
             delete = getattr(items, "delete_items", None)
             if delete is not None:
                 delete(where={"user_id": self.user_id})
+            self.knowledge.clear()
             return total
         except MemoryStoreError:
             raise
@@ -598,6 +631,145 @@ class MemoryManager:
             "saved_at": saved_at,
             "document": document,
         }
+
+    # ------------------------------------------------------------------
+    # Base de conhecimento (Fase 2 e Fase 6)
+    # ------------------------------------------------------------------
+    def save_knowledge(
+        self,
+        kind: str,
+        title: str,
+        content: str,
+        *,
+        source: str = "",
+    ) -> dict[str, Any]:
+        """Guarda um projeto, documento, rotina ou conhecimento na base.
+
+        A entrada vai para o JSON curado e, quando e nova, para o indice
+        vetorial (origem ``knowledge``). A busca semantica recupera a entrada
+        em turnos futuros. Falha do indice nao desfaz a gravacao no JSON: o
+        vetor e indice derivado.
+
+        Returns:
+            Entrada com a chave extra ``created`` (verdadeira quando nova).
+
+        Raises:
+            ValueError: Conteudo vazio ou base cheia.
+        """
+        entry, created = self.knowledge.add(
+            kind, title, content, source=source
+        )
+        if created:
+            source_line = f" Fonte: {entry['source']}" if entry.get("source") else ""
+            document = (
+                f"Base de conhecimento ({entry['kind']}) — "
+                f"{entry['title']}: {entry['content']}{source_line}"
+            )
+            try:
+                embedding = self._create_embedding(document)
+                self.vs.add_items(
+                    ids=[entry["id"]],
+                    embeddings=[embedding],
+                    metadatas=[
+                        {
+                            "session_id": KNOWLEDGE_SESSION,
+                            "role": "knowledge",
+                            "user_id": self.user_id,
+                            "origin": KNOWLEDGE_ORIGIN,
+                            "kind": entry["kind"],
+                            "title": entry["title"][:120],
+                            "saved_at": entry["saved_at"],
+                        }
+                    ],
+                    documents=[document],
+                )
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning(
+                    "Falha ao indexar a entrada da base de conhecimento (%s); "
+                    "ela segue no JSON.",
+                    type(exc).__name__,
+                )
+        logger.info(
+            "Base de conhecimento: entrada '%s' (%s)",
+            entry["kind"],
+            "criada" if created else "ja existente",
+        )
+        result = dict(entry)
+        result["created"] = created
+        return result
+
+    def list_knowledge(self, kind: Optional[str] = None) -> List[dict[str, Any]]:
+        """Entradas da base de conhecimento, filtradas por tipo quando dado."""
+        return self.knowledge.list(kind)
+
+    def delete_knowledge(self, entry_id: str) -> bool:
+        """Remove uma entrada da base e do indice vetorial."""
+        removed = self.knowledge.remove(entry_id)
+        if removed:
+            try:
+                delete_items = getattr(self.vs, "delete_items", None)
+                if callable(delete_items):
+                    delete_items(ids=[str(entry_id)])
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning(
+                    "Falha ao remover a entrada do indice vetorial (%s).",
+                    type(exc).__name__,
+                )
+            logger.info("Entrada removida da base de conhecimento")
+        return removed
+
+    def knowledge_context(
+        self, max_chars: int = KNOWLEDGE_CONTEXT_MAX_CHARS
+    ) -> str:
+        """Resumo curto da base de conhecimento para o prompt do sistema."""
+        try:
+            return self.knowledge.context(max_chars)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Base de conhecimento indisponivel (%s).", type(exc).__name__
+            )
+            return ""
+
+    def knowledge_status(self) -> dict[str, Any]:
+        """Contagem por tipo e instante da ultima atualizacao da base."""
+        return self.knowledge.summary()
+
+    def refresh_knowledge_base(self) -> dict[str, Any]:
+        """Atualiza a base consolidada com as descobertas web salvas.
+
+        Cada descoberta de ``save_discovery`` vira uma entrada do tipo
+        ``conhecimento``, sem duplicar o que ja existe. Repetir a atualizacao
+        nao cria entradas repetidas. Devolve ``added`` e o resumo da base.
+        """
+        added = 0
+        try:
+            discoveries = self.memory.recall(DISCOVERY_SESSION)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Falha ao ler as descobertas salvas (%s).", type(exc).__name__
+            )
+            discoveries = []
+        for document in discoveries:
+            parsed = _parse_discovery_document(document)
+            if parsed is None:
+                logger.warning("Descoberta salva em formato desconhecido; ignorada.")
+                continue
+            query, summary, sources = parsed
+            try:
+                entry = self.save_knowledge(
+                    "conhecimento", query, summary, source=sources
+                )
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning(
+                    "Falha ao consolidar descoberta na base (%s).",
+                    type(exc).__name__,
+                )
+                continue
+            if entry.get("created"):
+                added += 1
+        self.knowledge.touch()
+        summary_data = self.knowledge_status()
+        return {"added": added, **summary_data}
 
     def _create_embeddings(self, texts: List[str]) -> List[List[float]]:
         """Cria embeddings normalizados de vários textos com o modelo configurado (B-02).

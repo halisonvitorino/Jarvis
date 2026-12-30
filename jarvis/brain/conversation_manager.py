@@ -48,6 +48,10 @@ from jarvis.integrations.web_research import (
     needs_deep_research,
 )
 from jarvis.memory import MemoryManager
+from jarvis.memory.knowledge_base import (
+    extract_knowledge_command,
+    is_knowledge_refresh_command,
+)
 from jarvis.memory.memory_manager import PROFILE_KEY
 
 logger = get_logger(__name__)
@@ -62,6 +66,9 @@ LOCAL_PROVIDER = "local"
 LOCAL_MODEL = "relogio"
 #: Rótulo do provedor usado em respostas de descoberta salva (Fase 6).
 WEB_PROVIDER = "web"
+#: Rótulo do provedor usado em respostas da base de conhecimento.
+KNOWLEDGE_PROVIDER = "knowledge"
+KNOWLEDGE_MODEL = "conhecimento"
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -75,13 +82,16 @@ PROFILE_VERBS = frozenset(
 PROFILE_NAME_STOPWORDS = PROFILE_STOPWORDS | {"e", "eu"} | PROFILE_VERBS
 MAX_NAME_WORDS = 3
 MAX_PREFERENCE_WORDS = 6
-_NEGATED_PREFERENCE = re.compile(r"\bn[ãa]o (?:gosto|prefiro)\b", re.IGNORECASE)
+_NEGATED_PREFERENCE = re.compile(
+    r"\b(?:eu\s+)?n[ãa]o\s+(gosto|prefiro)\s+(?:muito\s+)?(?:de\s+)?([^\n.!?,;:]+)",
+    re.IGNORECASE,
+)
 _NAME_DECLARATION = re.compile(
     r"\b(?:meu nome é|meu nome e|me chamo|sou o|sou a)\s+([^\n.!?,;:]+)",
     re.IGNORECASE,
 )
 _PREFERENCE_DECLARATION = re.compile(
-    r"\b(?:gosto muito de|gosto de|prefiro)\s+([^\n.!?,;:]+)",
+    r"\b(?:eu\s+)?(?:gosto muito de|gosto de|prefiro)\s+([^\n.!?,;:]+)",
     re.IGNORECASE,
 )
 
@@ -125,9 +135,25 @@ def _extract_name(message: str) -> str | None:
 
 
 def _extract_preference(message: str) -> str | None:
-    """Devolve a preferência declarada na mensagem, ou ``None``."""
-    if _NEGATED_PREFERENCE.search(message):
-        return None
+    """Devolve a preferência declarada na mensagem, ou ``None``.
+
+    Guarda também a preferência negada ("não gosto de X", "não prefiro X")
+    com o termo de negação para o modelo saber o que o usuário evita.
+    """
+    negated = _NEGATED_PREFERENCE.search(message)
+    if negated is not None:
+        verb = negated.group(1).lower()
+        words = _take_words(
+            negated.group(2),
+            MAX_PREFERENCE_WORDS,
+            PROFILE_STOPWORDS,
+            stop_e_before_verb=True,
+        )
+        if len(words) <= 2:
+            return None
+        if verb == "gosto":
+            return f"não gosto de {words}"
+        return f"não prefiro {words}"
     match = _PREFERENCE_DECLARATION.search(message)
     if match is None:
         return None
@@ -481,6 +507,7 @@ class ConversationManager:
             web_context=web_context,
             voice_mode=voice_mode,
             web_compare=web_compare,
+            knowledge=self._knowledge_context(),
         )
         return prompt, system_prompt
 
@@ -522,6 +549,19 @@ class ConversationManager:
             logger.warning("Perfil do usuário indisponível (%s).", type(exc).__name__)
             return ""
 
+    def _knowledge_context(self) -> str:
+        """Resumo da base de conhecimento que entra no prompt do sistema."""
+        resolver = getattr(self.memory_manager, "knowledge_context", None)
+        if not callable(resolver):
+            return ""
+        try:
+            return resolver()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Base de conhecimento indisponível (%s).", type(exc).__name__
+            )
+            return ""
+
     def _finalize_turn(
         self,
         session_id: str,
@@ -556,6 +596,8 @@ class ConversationManager:
             model = LOCAL_MODEL
         elif used_provider == WEB_PROVIDER:
             model = WEB_PROVIDER
+        elif used_provider == KNOWLEDGE_PROVIDER:
+            model = KNOWLEDGE_MODEL
         else:
             model = used_model or self.model_router.resolve_model(used_provider)
         self._remember_session_llm(session_key, used_provider, model)
@@ -681,6 +723,67 @@ class ConversationManager:
             return "Não foi possível salvar a descoberta."
         return f'Salvei a descoberta sobre "{query}" na memória.'
 
+    def _knowledge_reply(self, session_key: str, message: str) -> str | None:
+        """Resposta de comando da base de conhecimento, ou ``None``.
+
+        Reconhece comandos explícitos para guardar projetos, documentos,
+        rotinas e conhecimentos e para atualizar a base com as descobertas web
+        salvas. Sem a flag ou sem comando, devolve ``None``.
+        """
+        refresh = is_knowledge_refresh_command(message)
+        command = None if refresh else extract_knowledge_command(message)
+        if not refresh and command is None:
+            return None
+        if not getattr(self.settings, "knowledge_enabled", True):
+            return "A base de conhecimento está desligada. Nada foi gravado."
+
+        if refresh:
+            refresh_fn = getattr(self.memory_manager, "refresh_knowledge_base", None)
+            if not callable(refresh_fn):
+                return None
+            try:
+                result = refresh_fn()
+            except Exception as exc:  # noqa: BLE001 - memória é opcional
+                logger.warning(
+                    "Falha ao atualizar a base de conhecimento (%s).",
+                    type(exc).__name__,
+                )
+                return "Não foi possível atualizar a base de conhecimento."
+            total = int(result.get("total", 0))
+            added = int(result.get("added", 0))
+            logger.info(
+                "Base de conhecimento atualizada na sessão %s (%d novas)",
+                session_key,
+                added,
+            )
+            total_label = "entrada" if total == 1 else "entradas"
+            added_label = "nova" if added == 1 else "novas"
+            return (
+                f"Base de conhecimento atualizada: {total} {total_label} no total, "
+                f"{added} {added_label} a partir das descobertas."
+            )
+
+        save = getattr(self.memory_manager, "save_knowledge", None)
+        if not callable(save):
+            return None
+        try:
+            entry = save(command["kind"], command["title"], command["content"])
+        except Exception as exc:  # noqa: BLE001 - memória é opcional
+            logger.warning(
+                "Falha ao salvar na base de conhecimento (%s).", type(exc).__name__
+            )
+            return "Não foi possível salvar na base de conhecimento."
+        kind = entry.get("kind", command["kind"])
+        title = entry.get("title", command["title"])
+        logger.info(
+            "Comando de conhecimento '%s' processado na sessão %s",
+            kind,
+            session_key,
+        )
+        if entry.get("created", True):
+            return f'Guardei na base de conhecimento ({kind}): "{title}".'
+        return f'Já estava na base de conhecimento ({kind}): "{title}".'
+
     def _automation_reply(self, session_key: str, message: str) -> str | None:
         """Resposta de um comando de automação, ou ``None`` para o provedor.
 
@@ -733,6 +836,17 @@ class ConversationManager:
                     message,
                     discovery_reply,
                     WEB_PROVIDER,
+                    request_key,
+                )
+
+            knowledge_reply = self._knowledge_reply(session_key, message)
+            if knowledge_reply is not None:
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    message,
+                    knowledge_reply,
+                    KNOWLEDGE_PROVIDER,
                     request_key,
                 )
 
@@ -933,6 +1047,22 @@ class ConversationManager:
                         message,
                         discovery_reply,
                         WEB_PROVIDER,
+                        request_key,
+                    ),
+                }
+                return
+
+            knowledge_reply = self._knowledge_reply(session_key, message)
+            if knowledge_reply is not None:
+                yield {"type": "delta", "text": knowledge_reply}
+                yield {
+                    "type": "done",
+                    "result": self._finalize_turn(
+                        session_id,
+                        session_key,
+                        message,
+                        knowledge_reply,
+                        KNOWLEDGE_PROVIDER,
                         request_key,
                     ),
                 }

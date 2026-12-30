@@ -5,6 +5,109 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# Fase 2 e Fase 6 - Preferências, base de conhecimento e atualização consolidada (30/12/2026)
+
+Fechamento das pendências da Fase 2 ("Preferências pessoais" e "Armazenar
+projetos/documentos/rotinas/conhecimentos aprendidos") e do último item da
+Fase 6 ("Atualizar base de conhecimento"), na branch `feat/avatar-expressive`.
+
+## O que foi entregue
+
+- **Base de conhecimento** — `jarvis/memory/knowledge_base.py` (`KnowledgeBase`,
+  `extract_knowledge_command`, `is_knowledge_refresh_command`). Guarda entradas
+  tipadas (`projeto`, `documento`, `rotina`, `conhecimento`) em
+  `knowledge_base.json` no diretório de memória, com deduplicação por tipo,
+  título e conteúdo, limite de 500 entradas e resumo em texto para o prompt.
+- **Integração no MemoryManager** — `save_knowledge`, `list_knowledge`,
+  `delete_knowledge`, `knowledge_context`, `knowledge_status` e
+  `refresh_knowledge_base`. Cada entrada nova vai para o índice vetorial com
+  origem `knowledge` e papel `knowledge`; falha do índice não desfaz o JSON
+  (o vetor é índice derivado). `refresh_knowledge_base` converte as
+  descobertas salvas (`web_discoveries`) em entradas `conhecimento`, sem
+  duplicar; a segunda chamada devolve `added: 0`.
+- **Comandos no chat** — `lembre que meu projeto é X: ...`, `meu projeto é X`,
+  `guarde o documento X: ...`, `minha rotina é ...`, `aprenda que ...` e
+  `atualize a base de conhecimento`. Respondem fixo com modelo `conhecimento`,
+  sem chamar o provedor. Com `JARVIS_KNOWLEDGE_ENABLED=false` nada é gravado e
+  a resposta informa isso. Comandos de salvar pesquisa web continuam no fluxo
+  da Fase 6.
+- **Prompt** — `PromptBuilder.build_system_prompt` recebe `knowledge` e inclui
+  o bloco "Base de conhecimento (projetos, documentos, rotinas e
+  conhecimentos)" antes do perfil. `ConversationManager._knowledge_context`
+  monta o bloco; falha da memória não derruba o turno.
+- **Preferências pessoais** — `_extract_preference` também captura a forma
+  negada ("não gosto de X" guarda "não gosto de X"; "não prefiro X" guarda
+  "não prefiro X") e aceita "eu gosto de"/"eu prefiro". O campo `preferencias`
+  do perfil `default` continua entrando no prompt via `profile_context`.
+- **Rotas** — `GET /api/knowledge/status` e `POST /api/knowledge/refresh`
+  (documentadas em `docs/contrato-http.md`). Com a flag desligada, a rota de
+  atualização devolve `403`/`knowledge_disabled`; sem memória disponível,
+  `503`/`knowledge_unavailable`.
+- **Configuração** — `JARVIS_KNOWLEDGE_ENABLED` (padrão `true`) em
+  `jarvis/core/config.py` e `.env.example`.
+- **Testes** — `tests/test_knowledge_base.py` (18 testes): comandos, JSON
+  (gravar, deduplicar, recarregar, remover), índice e busca semântica,
+  remoção, atualização consolidada idempotente, contexto sem repetição e com
+  teto, `forget_all_memories` limpando a base, chat e streaming, flag
+  desligada, prompt, preferências positivas e negadas, rotas.
+- **Revisão antes do commit** — resposta de atualização com singular/plural
+  corrigido; `KnowledgeBase.context` para no teto sem montar o texto inteiro e
+  não repete título igual ao conteúdo; `forget_all_memories` limpa a base JSON;
+  `salve`/`salvar` soltos saíram dos comandos de conhecimento; propriedade
+  `updated_at` sem uso removida.
+- **Documentação** — `docs/TASKS.md`, `docs/ROADMAP.md`, `docs/contrato-http.md`,
+  `docs/PROGRESS.md`, `README.md` e `test_plans/PHASE_6_WEB_INTELLIGENCE.md`
+  atualizados.
+- **Roteiro de teste manual** —
+  [test_plans/PHASE_2_KNOWLEDGE_BASE_AND_PREFERENCES.md](../test_plans/PHASE_2_KNOWLEDGE_BASE_AND_PREFERENCES.md)
+  com TC-01 a TC-24 e o roteiro rápido de 11 mensagens para validar no chat os
+  comandos da base de conhecimento, as preferências pessoais, a atualização da
+  base consolidada e as rotas `GET /api/knowledge/status` e
+  `POST /api/knowledge/refresh`.
+
+## Validação
+
+- Testes focados (`tests/test_knowledge_base.py`, `tests/test_web_save.py`,
+  `tests/memory-system-tests`, `tests/test_prompt_builder.py`,
+  `tests/test_web_research.py`): **88 passed**, exit 0 (13,29 s), em 30/12/2026.
+- Suíte completa (`pytest -q`): **564 passed**, exit 0 (152,65 s), em 30/12/2026.
+- Frontend não foi alterado nesta rodada; a contagem registrada da última
+  execução é **78 passed** (9 arquivos).
+- Testes focados após a revisão (`tests/test_knowledge_base.py`,
+  `tests/test_web_save.py`, `tests/memory-system-tests`,
+  `tests/test_prompt_builder.py`): **63 passed**, exit 0 (7,19 s), em 30/12/2026.
+
+## Validação manual do roteiro (29/12/2026, horário local -03:00)
+
+Roteiro `test_plans/PHASE_2_KNOWLEDGE_BASE_AND_PREFERENCES.md` executado com
+`ConversationManager` e rotas reais (`TestClient` de loopback), modelo
+`gemini-3.5-flash-lite`, embeddings reais, rede real e diretório temporário.
+Nada foi gravado na memória real do app. **24 de 24 casos PASS** (TC-01 a
+TC-24). Evidências por caso na seção 8 do roteiro.
+
+| Caso | Tempo | Resultado |
+| --- | --- | --- |
+| TC-01/TC-02 status e refresh pela rota | — | HTTP 200; `enabled: true`; `added: 0`, `total: 0`; `updated_at` preenchido |
+| TC-03 flag desligada | 25,46 s | `enabled: false`; refresh 403 `knowledge_disabled`; chat `A base de conhecimento está desligada. Nada foi gravado.`; arquivo sem entradas; tempo é a carga única do modelo de embeddings |
+| TC-04 projeto | 0,48 s | `Guardei na base de conhecimento (projeto): "Alpha".` |
+| TC-05 documento | 0,21 s | `Guardei na base de conhecimento (documento): "Contrato".` |
+| TC-06 rotina | 0,24 s | `Guardei na base de conhecimento (rotina): "estudar inglês toda manhã".` |
+| TC-07 conhecimento | 0,35 s | `Guardei na base de conhecimento (conhecimento): "o servidor usa a porta 8001".` |
+| TC-08 duplicado | 0,17 s | `Já estava na base de conhecimento...`; `total 4 -> 4` |
+| TC-09/TC-10 conversa nova | 1,33 s / 1,02 s | `Seu projeto é o Alpha, um aplicativo em Python.`; `O servidor usa a porta 8001.` |
+| TC-12 salvar descoberta web | 3,38 s + 0,33 s | busca real citou [1]; `Salvei a descoberta sobre "pesquise sobre energia solar no Brasil" na memória.` |
+| TC-13/TC-14 atualizar base | 0,31 s / 0,18 s | `5 entradas no total, 1 nova`; depois `0 novas`, sem duplicar |
+| TC-16 a TC-19 preferências | 1,17–2,08 s | `preferencias` ficou com `café sem açúcar`, `respostas curtas`, `não gosto de reuniões longas`, `não prefiro ruído alto` |
+| TC-20 preferências em conversa nova | 1,78 s | resposta citou as 4 preferências |
+| TC-21 capital da França | 0,89 s | `A capital da França é Paris.`; preferências inalteradas |
+| TC-22 log | — | 9 linhas `Base de conhecimento:`, só tipo e `criada`/`ja existente`; nenhum vazamento |
+| TC-23/TC-24 regressão | 0,14 s / 0,18 s | `Não há pesquisa nesta sessão para salvar.`; `Agora são 22:24. Hoje é terça-feira, 29/12/2026.` |
+
+Nenhuma falha observada; nenhum ajuste de código foi necessário depois do
+roteiro.
+
+---
+
 # Fase 6 - Web Intelligence (26/12/2026)
 
 Implementação de `docs/PHASE_6_PLAN.md` na branch `feat/avatar-expressive`.
@@ -339,6 +442,10 @@ O VAD ficou implementado no servidor e **desligado por padrão**
 
 # Fase atual
 
+Fases 0 a 6 concluídas. PHASE 2 e PHASE 6 fechadas em 30/12/2026 (preferências,
+base de conhecimento e atualização consolidada). Próximo passo: abrir a PHASE 7
+(External Integrations) em documento próprio.
+
 PHASE 5 - COMPUTER CONTROL: primeira rodada implementada em 12/12/2026;
 validação manual concluída em 16/12/2026 (ver `test_plans/PHASE_5_EXECUTION_REPORT.md`).
 Auditoria corretiva 02 encerrada em 07/12/2026 (ver seção própria e
@@ -573,10 +680,9 @@ PHASE 4 - VISION SYSTEM: captura de tela, OCR e leitura de imagens implementados
 
 # Próximo passo
 
-Resolver a pendência da atualização da base de conhecimento além das
-descobertas salvas. As falhas da validação manual da Fase 6 foram corrigidas
-e revalidadas em 26/12/2026 (ver "Falhas observadas e correções").
-Avaliar a abertura da PHASE 7 (External Integrations) em documento próprio.
+As pendências da base de conhecimento e das preferências pessoais foram
+concluídas em 30/12/2026 (ver seção no topo). Avaliar a abertura da PHASE 7
+(External Integrations) em documento próprio.
 Resolver as pendências de validação: execução remota do CI, instalação em venv
 limpo, teste manual com microfone real e a coleta de latência da voz.
 Revisar o `.env` local: a automação está ligada por padrão em desenvolvimento.

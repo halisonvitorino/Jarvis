@@ -8,7 +8,7 @@
 `jarvis/memory/memory_manager.py`, `jarvis/brain/conversation_manager.py`,
 `jarvis/brain/prompt_builder.py`, `jarvis/ui/routes_http.py`)
 **Data do plano**: 2026-12-26
-**Estado**: implementação concluída. Suíte Python verde (**548 passed**).
+**Estado**: implementação concluída. Suíte Python verde (**564 passed** em 30/12/2026; ver seção 11).
 Validação manual concluída em 26/12/2026: TC-01 a TC-16 e as 10 perguntas,
 sem modelo de chat e com modelo real (`gemini-3.5-flash-lite`), rede real e
 armazenamento temporário. As falhas observadas (AC-11/TC-12, AC-08/TC-09,
@@ -248,3 +248,22 @@ temporário:
 
 Testes novos ou atualizados nos arquivos da seção 9. Suíte completa:
 **548 passed**, exit 0 (157,52 s), em 26/12/2026.
+
+## 11. Atualização da base de conhecimento (30/12/2026)
+
+O último item aberto da Fase 6 foi concluído em 30/12/2026:
+`MemoryManager.refresh_knowledge_base` consolida as descobertas web salvas em
+entradas `conhecimento` da base curada, sem duplicar; o comando
+`atualize a base de conhecimento` e `POST /api/knowledge/refresh` disparam a
+atualização; `GET /api/knowledge/status` mostra contagem e data.
+
+Casos automatizados em `tests/test_knowledge_base.py`:
+
+| Caso | Resultado |
+|------|-----------|
+| Base JSON grava, deduplica, recarrega e remove | Passou |
+| `save_knowledge` indexa com origem `knowledge` e a busca semântica recupera | Passou |
+| `refresh_knowledge_base` consolida descobertas e não duplica na 2ª chamada | Passou |
+| Comandos de chat guardam projeto/documento/rotina/conhecimento sem chamar o modelo | Passou |
+| Comando de atualizar e rota de atualização (200 e 403 com flag desligada) | Passou |
+| Preferência positiva e negada extraídas para o perfil | Passou |

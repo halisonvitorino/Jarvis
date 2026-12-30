@@ -352,6 +352,54 @@ def build_http_router(
             "max_total_chars": current_settings.web_max_total_chars,
         }
 
+    @router.get("/api/knowledge/status")
+    def knowledge_status() -> dict[str, Any]:
+        """Estado e contagem da base de conhecimento (Fases 2 e 6)."""
+        memory = getattr(conversation_manager, "memory_manager", None)
+        status_fn = getattr(memory, "knowledge_status", None)
+        if callable(status_fn):
+            status = status_fn()
+        else:
+            status = {"total": 0, "by_kind": {}, "updated_at": ""}
+        return {"enabled": current_settings.knowledge_enabled, **status}
+
+    @router.post("/api/knowledge/refresh")
+    def knowledge_refresh() -> Any:
+        """Atualiza a base consolidada com as descobertas web salvas."""
+        if not current_settings.knowledge_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": "knowledge_disabled",
+                    "message": "A base de conhecimento está desligada.",
+                },
+            )
+        memory = getattr(conversation_manager, "memory_manager", None)
+        refresh_fn = getattr(memory, "refresh_knowledge_base", None)
+        if not callable(refresh_fn):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "knowledge_unavailable",
+                    "message": "A base de conhecimento não está disponível.",
+                },
+            )
+        try:
+            result = refresh_fn()
+        except Exception as exc:  # noqa: BLE001 - memória é opcional
+            logger.warning(
+                "Falha ao atualizar a base de conhecimento (%s).",
+                type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": "knowledge_refresh_failed",
+                    "message": "Não foi possível atualizar a base de conhecimento.",
+                },
+            )
+        return {"enabled": True, **result}
+
     @router.get("/api/voice/wake-word")
     def wake_word_status() -> dict[str, Any]:
         """Estado da Wake Word sem iniciar captura (D-021)."""

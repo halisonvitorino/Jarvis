@@ -94,7 +94,7 @@ Alinhar testes e dependências ao estado atual do código após a implementaçã
 
 # PHASE 2 - MEMORY SYSTEM
 
-Status: implementada e integrada (memória curta/longa prazo, perfil do usuário, histórico pesquisável, busca vetorial).
+Status: implementada e integrada (memória curta/longa prazo, perfil do usuário, preferências pessoais, base de conhecimento, histórico pesquisável, busca vetorial).
 
 Nota: Memory System foi integrado ao ConversationManager. Busca vetorial ChromaDB implementada na Phase 0.5 adjustment.
 
@@ -106,7 +106,7 @@ Permitir que o Jarvis lembre de informações permanentemente.
 - [x] Memória de curto prazo - Memória de sessão JSON, persistente entre reinicializações parciais
 - [x] Memória de longo prazo - Perfis de usuário mergulhados, salvos em JSON
 - [x] Perfil do usuário - save_user_profile/get_user_profile com merge de atributos
-- [ ] Preferências pessoais - Pendente para Fase 3
+- [x] Preferências pessoais - Perfil único `default` no campo `preferencias`: `_extract_preference` captura "gosto de", "prefiro" e a forma negada ("não gosto de", "não prefiro"); o campo entra no prompt via `profile_context`
 - [x] Histórico pesquisável - search_history com busca case-insensitive
 
 ## Banco Vetorial
@@ -117,10 +117,10 @@ Permitir que o Jarvis lembre de informações permanentemente.
 
 ## Conhecimento
 
-- [ ] Armazenar projetos - Pendente para Fase 3
-- [ ] Armazenar documentos - Pendente para Fase 3
-- [ ] Armazenar rotinas - Pendente para Fase 3
-- [ ] Armazenar conhecimentos aprendidos - Pendente para Fase 3
+- [x] Armazenar projetos - Concluído em 30/12/2026: `KnowledgeBase` em `jarvis/memory/knowledge_base.py` guarda `knowledge_base.json`; `MemoryManager.save_knowledge(kind, title, content)` grava e indexa (origem `knowledge`); comando no chat `lembre que meu projeto é X: ...` ou `meu projeto é X`
+- [x] Armazenar documentos - mesmo fluxo, tipo `documento` (`guarde o documento X: ...`)
+- [x] Armazenar rotinas - mesmo fluxo, tipo `rotina` (`minha rotina é ...`)
+- [x] Armazenar conhecimentos aprendidos - mesmo fluxo, tipo `conhecimento` (`aprenda que ...`, `lembre que ...`); a busca semântica recupera e o resumo entra no prompt do sistema; `GET /api/knowledge/status` e `POST /api/knowledge/refresh`; flag `JARVIS_KNOWLEDGE_ENABLED` (padrão `true`); testes em `tests/test_knowledge_base.py`
 
 ---
 
@@ -267,8 +267,8 @@ Permitir pesquisa e raciocínio usando dados da internet.
 Status: implementada conforme `docs/PHASE_6_PLAN.md`, com as flags novas
 ligadas por padrão. Validação manual concluída em 26/12/2026 (TC-01 a TC-16
 e 10 perguntas reais; falhas corrigidas e revalidadas no mesmo dia, ver
-`docs/PROGRESS.md`). Falta a atualização da base de conhecimento além das
-descobertas salvas.
+`docs/PROGRESS.md`). Inclui a atualização da base de conhecimento consolidada,
+concluída em 30/12/2026.
 
 ## Pesquisa
 
@@ -286,7 +286,7 @@ descobertas salvas.
 ## Aprendizado
 
 - [x] Salvar descobertas relevantes - com `JARVIS_WEB_SAVE_ENABLED=true`, `salve essa pesquisa` grava consulta, resumo, URLs e data em `MemoryManager.save_discovery`; a entrada vai para o índice vetorial (origem `web`) e para a memória, e a busca semântica a recupera
-- [ ] Atualizar base de conhecimento - as descobertas salvas entram na busca semântica; falta um fluxo próprio para curar e atualizar conhecimento consolidado
+- [x] Atualizar base de conhecimento - Concluído em 30/12/2026: `MemoryManager.refresh_knowledge_base` converte as descobertas salvas (`web_discoveries`) em entradas `conhecimento` da base curada, sem duplicar; o comando `atualize a base de conhecimento` e a rota `POST /api/knowledge/refresh` disparam a atualização; `POST /api/knowledge/refresh` devolve 403 com a flag desligada
 
 ---
 

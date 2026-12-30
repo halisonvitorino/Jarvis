@@ -40,6 +40,9 @@ class PromptBuilder:
     )
 
     profile_heading = "Perfil do usuário (memória de longo prazo):"
+    knowledge_heading = (
+        "Base de conhecimento (projetos, documentos, rotinas e conhecimentos):"
+    )
     now_heading = "Data e hora atuais:"
     web_heading = "Resultados da busca na web:"
 
@@ -59,6 +62,7 @@ class PromptBuilder:
         web_context: str | None = None,
         voice_mode: bool = False,
         web_compare: bool = False,
+        knowledge: str | None = None,
     ) -> str:
         """Instrução do sistema, com perfil, data/hora e busca web quando existirem.
 
@@ -79,4 +83,6 @@ class PromptBuilder:
                 parts.append(cls.compare_instruction)
         if profile and profile.strip():
             parts.append(f"{cls.profile_heading}\n{profile.strip()}")
+        if knowledge and knowledge.strip():
+            parts.append(f"{cls.knowledge_heading}\n{knowledge.strip()}")
         return "\n\n".join(parts)

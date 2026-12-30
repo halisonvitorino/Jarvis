@@ -2,7 +2,7 @@
 
 Just A Rather Very Intelligent System - assistente pessoal local para Windows.
 
-Estado atual: **voz e visão básicas integradas**. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. O microfone do navegador envia áudio ao servidor. O servidor transcreve a fala e devolve o texto. A fala da resposta é sintetizada no servidor e reproduzida no navegador. A captura de tela exige confirmação. A visão multimodal funciona nos provedores que aceitam imagem. A captura de tela é pedida pela própria interface, com confirmação, e a Wake Word pode ser ligada por configuração e alternada na interface. O controle do computador (Fase 5) está implementado e validado manualmente no Windows. A Fase 6 (Web Intelligence) está implementada com busca na web, data/hora, leitura de páginas, pesquisa aprofundada em várias fontes, comparação de fontes e descobertas na memória; essas capacidades ficam ligadas por padrão. Os agentes (Fase 9) não estão implementados. A validação com um serviço e modelos IA reais ainda está pendente. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
+Estado atual: **voz e visão básicas integradas**. A interface de chat, a API, as sessões, o roteamento e o cliente IA estão implementados. O microfone do navegador envia áudio ao servidor. O servidor transcreve a fala e devolve o texto. A fala da resposta é sintetizada no servidor e reproduzida no navegador. A captura de tela exige confirmação. A visão multimodal funciona nos provedores que aceitam imagem. A captura de tela é pedida pela própria interface, com confirmação, e a Wake Word pode ser ligada por configuração e alternada na interface. O controle do computador (Fase 5) está implementado e validado manualmente no Windows. A Fase 6 (Web Intelligence) está concluída com busca na web, data/hora, leitura de páginas, pesquisa aprofundada em várias fontes, comparação de fontes, descobertas na memória e atualização da base de conhecimento; essas capacidades ficam ligadas por padrão. A Fase 2 (Memory System) também está concluída, com preferências pessoais e base de conhecimento de projetos, documentos, rotinas e conhecimentos aprendidos. Os agentes (Fase 9) não estão implementados. Veja [ROADMAP.md](ROADMAP.md) e [TASKS.md](TASKS.md).
 
 ## Requisitos
 
@@ -92,7 +92,7 @@ cd ../..
 npx playwright test                     # E2E (sobe o servidor de teste)
 ```
 
-A suíte atual executa **545 casos** de backend (`pytest -q`, revalidado em 26/12/2026), **77 casos** de frontend (`vitest run`, 9 arquivos) e **76 casos** E2E em 8 specs (`npx playwright test --list` em 26/12/2026). O
+A suíte atual executa **564 casos** de backend (`pytest -q`, revalidado em 30/12/2026), **78 casos** de frontend (`vitest run`, 9 arquivos) e **76 casos** E2E em 8 specs (`npx playwright test --list` em 26/12/2026). O
 workflow `.github/workflows/tests.yml` roda backend, frontend e E2E em jobs
 separados e publica a contagem coletada/aprovada/falha/ignorada de cada
 execução. Os testes não exigem `.env`, chaves nem rede: em `dev` a aplicação
@@ -140,6 +140,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_MEMORY_MIN_RELEVANCE`            | `1.5`                                                         | Distância máxima aceita na busca semântica                          |
 | `JARVIS_MEMORY_MAX_RESULTS`              | `5`                                                           | Memórias recuperadas por turno                                      |
 | `JARVIS_EMBEDDING_MODEL`                 | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Modelo de embeddings (multilíngue)                                  |
+| `JARVIS_KNOWLEDGE_ENABLED`               | `true`                                                        | Liga os comandos da base de conhecimento no chat (projetos, documentos, rotinas e conhecimentos) |
 | `JARVIS_WAKE_WORD_ENABLED`               | `false`                                                       | Liga a escuta da Wake Word na inicialização                         |
 | `JARVIS_WAKE_WORD_PHRASE`                | `jarvis`                                                      | Palavra de ativação                                                 |
 | `JARVIS_WAKE_WORD_RMS`                   | `0.01`                                                        | RMS mínimo da janela para chamar o STT (descarta silêncio)           |
@@ -202,6 +203,22 @@ citação. Com `JARVIS_WEB_SAVE_ENABLED=true`, `salve essa pesquisa` grava a
 última resposta com consulta, resumo e URLs na memória e no índice vetorial.
 `GET /api/web/status` mostra as flags e os limites. O plano está em
 [docs/PHASE_6_PLAN.md](docs/PHASE_6_PLAN.md).
+
+## Base de conhecimento e preferências
+
+A base de conhecimento guarda projetos, documentos, rotinas e conhecimentos
+aprendidos em `data/memory/knowledge_base.json` (via `KnowledgeBase` em
+`jarvis/memory/knowledge_base.py`) e indexa cada entrada nova na busca
+semântica (origem `knowledge`). No chat, comandos explícitos gravam sem
+chamar o modelo: `lembre que meu projeto é X: ...`, `meu projeto é X`,
+`guarde o documento X: ...`, `minha rotina é ...` e `aprenda que ...`.
+`atualize a base de conhecimento` consolida as descobertas web salvas em
+entradas `conhecimento`, sem duplicar. O resumo da base entra no prompt do
+sistema e a busca semântica recupera entradas em sessões novas.
+`GET /api/knowledge/status` mostra contagem e data; `POST /api/knowledge/refresh`
+dispara a atualização. Desligue com `JARVIS_KNOWLEDGE_ENABLED=false`.
+Preferências pessoais (`gosto de`, `prefiro`, `não gosto de`, `não prefiro`)
+vão para o campo `preferencias` do perfil `default` e entram no prompt.
 
 ## Voz e visão
 
