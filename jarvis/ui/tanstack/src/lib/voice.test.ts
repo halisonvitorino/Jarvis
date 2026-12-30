@@ -305,6 +305,7 @@ describe("fila de fala em streaming", () => {
     static instancias: FilaAudio[] = [];
     onplay: (() => void) | null = null;
     onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
     pausado = false;
     constructor(public src: string) {
       FilaAudio.instancias.push(this);
@@ -372,6 +373,25 @@ describe("fila de fala em streaming", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(rejeitando.mock.calls.map((c) => c[0])).toEqual(["blob:1", "blob:2"]);
+    expect(fim).toHaveBeenCalledTimes(1);
+  });
+
+  it("pula para a próxima frase quando o áudio dispara onerror", () => {
+    FilaAudio.instancias = [];
+    const win: AudioWindowLike = { Audio: FilaAudio };
+    const fim = vi.fn();
+
+    enqueueSpeech(win, { url: "blob:1" });
+    enqueueSpeech(win, { url: "blob:2", onEnded: fim });
+
+    FilaAudio.instancias[0]?.onerror?.();
+
+    expect(FilaAudio.instancias.map((a) => a.src)).toEqual(["blob:1", "blob:2"]);
+    expect(hasPendingSpeech()).toBe(true);
+
+    FilaAudio.instancias[1]?.onerror?.();
+
+    expect(hasPendingSpeech()).toBe(false);
     expect(fim).toHaveBeenCalledTimes(1);
   });
 });

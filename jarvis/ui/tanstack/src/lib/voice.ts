@@ -274,6 +274,7 @@ export type AudioLike = {
   pause: () => void;
   onplay: (() => void) | null;
   onended: (() => void) | null;
+  onerror?: (() => void) | null;
 };
 
 /** Janela com o construtor `Audio` (injetável nos testes). */
@@ -345,6 +346,7 @@ function playNextQueued(win: AudioWindowLike | undefined): void {
   };
   audio.onplay = () => item.onPlay?.();
   audio.onended = () => finish();
+  audio.onerror = () => finish();
   const started = audio.play();
   if (started && typeof started.then === "function") {
     started.catch(() => {
