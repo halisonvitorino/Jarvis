@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi.testclient import TestClient
-
 from jarvis.brain.conversation_manager import IdempotencyConflictError
 from jarvis.integrations.ai_client import AllProvidersUnavailableError
 from jarvis.integrations.gemini_client import GeminiError

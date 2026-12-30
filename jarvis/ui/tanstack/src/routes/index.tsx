@@ -15,7 +15,6 @@ import {
   hasPendingSpeech,
   playSpeech,
   recognitionErrorMessage,
-  speakableText,
   speakText,
   stopSpeaking,
   transcriptFrom,

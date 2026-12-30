@@ -63,7 +63,7 @@ def test_memory_influences_chat_response(
     assert result1["response"] == "Resposta baseada no contexto"
 
     # Segunda interação: usuário pergunta o nome
-    result2 = cm.chat(session.id, "Qual é meu nome?")
+    cm.chat(session.id, "Qual é meu nome?")
 
     # Verificar que a sessão tem as mensagens
     session_recovered = sm.get_session(session.id)
@@ -163,7 +163,7 @@ def test_semantic_search_used_in_chat(
     cm.chat(session_id, "Estou aprendendo Rust")
 
     # Segunda mensagem deve recuperar memória sobre Rust
-    result = cm.chat(session_id, "Qual linguagem estou aprendendo?")
+    cm.chat(session_id, "Qual linguagem estou aprendendo?")
 
     # Verificar que o contexto inclui a memória anterior
     session_recovered = sm.get_session(session_id)

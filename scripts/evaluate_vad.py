@@ -337,7 +337,6 @@ def run_recordings(engine: SileroOnnxEngine, directory: Path) -> int:
     print("| --- | ---: | ---: | ---: | --- |")
     for path in wavs:
         audio = load_wav_16k(path)
-        reference = simulate_current(audio, speech_rms=CURRENT_SPEECH_RMS)
         # Referência aproximada: último bloco (85 ms) com RMS >= 0,02.
         audio48 = _resample(audio, VAD_SAMPLE_RATE, CURRENT_BLOCK_RATE)
         last_voice = 0.0

@@ -23,7 +23,7 @@ from typing import Optional
 from jarvis.brain.conversation_manager import ConversationManager
 from jarvis.voice.stt import SpeechToText, STTError
 from jarvis.voice.tts import TextToSpeech, TTSError
-from jarvis.voice.wake_word import WakeWordDetector, WakeWordError
+from jarvis.voice.wake_word import WakeWordDetector
 
 logger = logging.getLogger(__name__)
 

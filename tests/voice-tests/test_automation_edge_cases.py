@@ -17,10 +17,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from jarvis.voice.stt import SpeechToText, STTError
-from jarvis.voice.tts import TextToSpeech, TTSError
 from jarvis.voice.voice_conversation import VoiceConversation, VoiceConversationError
-from jarvis.voice.wake_word import WakeWordDetector, WakeWordError
+from jarvis.voice.wake_word import WakeWordDetector
 
 
 # ── TE-01: Very long command ────────────────────────────────────────────
@@ -80,7 +78,7 @@ def test_te02_very_short_command() -> None:
     try:
         vc.process_voice_input("short.wav")
         # Should not crash
-    except Exception as e:
+    except Exception:
         # May ask for clarification - expected behavior
         pytest.assume(True)  # Test passes either way
 
@@ -175,13 +173,7 @@ def test_te06_mixed_text_voice_input() -> None:
     # Voice-based interaction
     stt = MagicMock()
     stt.transcribe.return_value = "Olá JARVIS"
-    tts = MagicMock()
     ww = MagicMock()
-
-    # Text mode first
-    vc_text = VoiceConversation(conversation_manager=cm, auto_wake=False)
-    # Simulate text message
-    resposta_texto = cm.chat(return_value={"response": "Olá como vai"})["response"]
 
     # Voice mode
     vc_voice = VoiceConversation(

@@ -5,6 +5,45 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# Limpeza de código morto (30/12/2026)
+
+Aplicação dos 38 itens classificados como 🟢 (seguro para remover) no relatório
+do `dead-code-detector`. Nada da categoria 🟡 (público/órfão) ou 📦
+(dependências) foi removido.
+
+## O que foi alterado
+
+- **App e scripts** — imports sem uso retirados de `jarvis/vision/ocr.py`
+  (`Tuple`), `jarvis/voice/audio_utils.py` (`Optional`) e
+  `jarvis/voice/voice_conversation.py` (`WakeWordError`). Em
+  `scripts/evaluate_vad.py` saiu a chamada descartada
+  `reference = simulate_current(...)`. Em `scripts/test_wake_word_wav.py` o
+  parâmetro `hit_phrase` virou `_hit_phrase`.
+- **Frontend** — import `speakableText` retirado de
+  `jarvis/ui/tanstack/src/routes/index.tsx` (a função continua em
+  `voice.ts`). Parâmetro `url` virou `_url` em `screen-capture.test.ts`.
+- **Testes** — imports e variáveis locais sem uso retirados de 11 arquivos de
+  teste (incluindo `except Exception as e` → `except Exception` em
+  `test_automation_edge_cases.py`). As chamadas `cm.chat(...)` foram mantidas
+  em `test_memory_chat_integration.py`.
+
+## Validação
+
+- `pyflakes` nos 16 arquivos Python alterados: 0 avisos.
+- `vulture --min-confidence 60 --exclude "jarvis/ui/tanstack"`: restam apenas
+  itens 🟡 e falsos positivos já conhecidos.
+- `tsc --noEmit --noUnusedLocals --noUnusedParameters`: 0 erros.
+- Testes focados após a limpeza: **94 passed** (Python) e **10 passed**
+  (`screen-capture.test.ts`).
+- Suíte completa Python (`pytest -q`): **566 passed**, exit 0 (66,90 s),
+  em 30/12/2026.
+- Suíte completa do frontend (`vitest run`, `jarvis/ui/tanstack`):
+  **78 passed** em 9 arquivos, exit 0 (5,79 s), em 30/12/2026.
+- E2E (Playwright) não foi executado; `evaluate_vad.py` e
+  `test_wake_word_wav.py` não têm teste automatizado.
+
+---
+
 # Fase 2 e Fase 6 - Preferências, base de conhecimento e atualização consolidada (30/12/2026)
 
 Fechamento das pendências da Fase 2 ("Preferências pessoais" e "Armazenar

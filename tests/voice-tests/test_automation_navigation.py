@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from tests.api_fixtures import api_client
 
 

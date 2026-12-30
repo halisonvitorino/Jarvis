@@ -169,7 +169,7 @@ def main() -> int:
     stats = {"submitted": 0, "processed": 0, "callbacks": 0}
     state = {"name": "ESCUTANDO WAKE WORD"}
 
-    def on_wake(hit_phrase: str) -> None:
+    def on_wake(_hit_phrase: str) -> None:
         with lock:
             stats["callbacks"] += 1
             entry = current.get("entry")

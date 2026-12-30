@@ -10,13 +10,9 @@ Test Plan Reference: test_plans/PHASE_3_VOICE_ASSISTANT.md
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import pytest
-
-from jarvis.voice.stt import SpeechToText, STTError
-from jarvis.voice.tts import TextToSpeech, TTSError
-from jarvis.voice.voice_conversation import VoiceConversation, VoiceConversationError
+from jarvis.voice.voice_conversation import VoiceConversation
 
 
 # ── TP-01: Basic voice interaction ───────────────────────────────────────

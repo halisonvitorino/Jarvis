@@ -16,10 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from jarvis.voice.stt import SpeechToText, STTError
-from jarvis.voice.tts import TextToSpeech, TTSError
+from jarvis.voice.stt import STTError
 from jarvis.voice.voice_conversation import VoiceConversation, VoiceConversationError
-from jarvis.voice.wake_word import WakeWordDetector, WakeWordError
 
 
 # ── TN-01: No microphone available ───────────────────────────────────────

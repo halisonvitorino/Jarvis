@@ -89,7 +89,7 @@ describe("captura de tela pelo navegador", () => {
   it("captura monitor do servidor e devolve imagem PNG", async () => {
     let requestBody = "";
     let method = "";
-    const fakeFetch = ((url: string, init?: RequestInit) => {
+    const fakeFetch = ((_url: string, init?: RequestInit) => {
       method = init?.method ?? "";
       requestBody = String(init?.body ?? "");
       return Promise.resolve({

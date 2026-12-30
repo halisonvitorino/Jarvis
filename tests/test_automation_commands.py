@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from jarvis.automation import chat
 from jarvis.automation.chat import AutomationCommands
 from jarvis.automation.safety import CapabilityUnavailable
