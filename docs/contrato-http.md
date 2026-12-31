@@ -28,9 +28,30 @@ texto de exceção interna ou corpo de erro de provedor.
 | POST | `/api/knowledge/refresh` | — | integra as descobertas web salvas na base curada; `{enabled, added, total, by_kind, updated_at}`; `403`/`knowledge_disabled` com a flag desligada; `503`/`knowledge_unavailable` ou `knowledge_refresh_failed` em falha |
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503`/`wake_word_unavailable` só quando o detector não pôde ser criado |
+| GET | `/api/integrations/status` | — | `{github: {enabled, configured}, google_calendar: {enabled, configured}, limits: {timeout_seconds, max_items, max_output_chars}}` (Fase 7, sem segredo) |
+| GET | `/api/integrations/github/issues` | `?limit=` (até `JARVIS_EXTERNAL_MAX_ITEMS`) | `{items: [{number, title, repository, url, state, updated_at}]}` |
+| GET | `/api/integrations/github/repos/{owner}/{repo}/pulls` | `?limit=` | `{items: [{number, title, url, state, updated_at}]}` |
+| GET | `/api/integrations/calendar/events` | `?days=` (1 a 30, padrão 7) | `{items: [{title, start, end, location, link, all_day}]}` |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
 
-O detector de Wake Word é criado sempre que a voz está disponível. Ele inicia
+### Integrações externas (Fase 7)
+
+As integrações são somente leitura e desligadas por padrão
+(`JARVIS_GITHUB_ENABLED=false`, `JARVIS_GOOGLE_CALENDAR_ENABLED=false`).
+Não existe rota de escrita. As rotas herdam o middleware de loopback e o
+limite de corpo já existentes.
+
+| Código | Erro | Situação |
+| --- | --- | --- |
+| `403` | `integration_disabled` | Flag da integração desligada |
+| `422` | `invalid_request` | `owner`, `repo`, `calendar_id`, `limit` ou `days` inválidos |
+| `503` | `integration_not_configured` | Flag ligada, credencial ausente |
+| `503` | `integration_unavailable` | Falha do provedor, `401`/`403` ou resposta inválida |
+| `503` | `integration_timeout` | Prazo da chamada externa esgotado |
+| `429` | `integration_rate_limited` | Provedor limitou as requisições |
+
+Nenhuma resposta, rota ou log expõe token, client secret, refresh token ou
+cabeçalho `Authorization`. O detector de Wake Word é criado sempre que a voz está disponível. Ele inicia
 parado e o `POST /api/voice/wake-word` liga e desliga a escuta; o `GET` devolve
 `available: true` mesmo com a escuta desligada. `JARVIS_WAKE_WORD_ENABLED=true`
 só faz a escuta começar ligada. O `503` ocorre quando o detector não pôde ser

@@ -230,33 +230,33 @@ há rota de escrita nesta fase.
 
 ## Critérios de aceite
 
-- [ ] Com `JARVIS_GITHUB_ENABLED=false` e
+- [x] Com `JARVIS_GITHUB_ENABLED=false` e
       `JARVIS_GOOGLE_CALENDAR_ENABLED=false`, o chat e as rotas atuais ficam
       iguais e a suíte existente continua verde.
-- [ ] `GET /api/integrations/status` mostra as duas integrações, `enabled`,
+- [x] `GET /api/integrations/status` mostra as duas integrações, `enabled`,
       `configured` e os limites, sem nenhum segredo.
-- [ ] Com a flag desligada, as rotas de dados devolvem `403`/`integration_disabled`
+- [x] Com a flag desligada, as rotas de dados devolvem `403`/`integration_disabled`
       e o pedido no chat responde fixo, sem chamar o modelo.
-- [ ] Sem credencial com a flag ligada, rota e chat devolvem mensagem clara de
+- [x] Sem credencial com a flag ligada, rota e chat devolvem mensagem clara de
       configuração ausente; sem erro 500 e sem chamada de rede.
-- [ ] GitHub lista issues atribuídas e pull requests abertas com os campos
+- [x] GitHub lista issues atribuídas e pull requests abertas com os campos
       fechados, até `JARVIS_EXTERNAL_MAX_ITEMS`.
-- [ ] Google Calendar renova o token em memória, lista eventos até o limite de
+- [x] Google Calendar renova o token em memória, lista eventos até o limite de
       dias e itens e não expõe descrição, participantes ou anexos.
-- [ ] Host fora da lista, URL sem HTTPS, redirecionamento e credencial na URL
+- [x] Host fora da lista, URL sem HTTPS, redirecionamento e credencial na URL
       são recusados antes de qualquer chamada.
-- [ ] Resposta acima de `JARVIS_EXTERNAL_MAX_RESPONSE_BYTES` ou sem JSON gera
+- [x] Resposta acima de `JARVIS_EXTERNAL_MAX_RESPONSE_BYTES` ou sem JSON gera
       `invalid_response`; prazo gera `timeout`.
-- [ ] O bloco do prompt respeita `JARVIS_EXTERNAL_MAX_OUTPUT_CHARS` e instrui a
+- [x] O bloco do prompt respeita `JARVIS_EXTERNAL_MAX_OUTPUT_CHARS` e instrui a
       tratar o conteúdo como dado não confiável.
-- [ ] Token do GitHub, client secret e refresh token não aparecem em resposta
+- [x] Token do GitHub, client secret e refresh token não aparecem em resposta
       de rota, log nem contexto do prompt.
-- [ ] Falha de rede, `401`, `403`, `429` e resposta inválida nunca derrubam o
+- [x] Falha de rede, `401`, `403`, `429` e resposta inválida nunca derrubam o
       turno nem geram erro 500.
-- [ ] Todos os testes da fase usam dublê de HTTP, sem rede e sem credencial
+- [x] Todos os testes da fase usam dublê de HTTP, sem rede e sem credencial
       real; suíte completa verde.
-- [ ] Nenhuma rota ou comando de escrita externa existe nesta fase.
-- [ ] `.env.example`, `README.md`, `docs/contrato-http.md`, `docs/TASKS.md`,
+- [x] Nenhuma rota ou comando de escrita externa existe nesta fase.
+- [x] `.env.example`, `README.md`, `docs/contrato-http.md`, `docs/TASKS.md`,
       `docs/PROGRESS.md` e o plano de teste manual atualizados.
 - [ ] Validação manual registrada em `docs/PROGRESS.md`, com tempo de resposta
       e falhas observadas.

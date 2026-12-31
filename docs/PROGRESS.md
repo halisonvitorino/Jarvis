@@ -5,6 +5,74 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# Fase 7.1 - Integrações externas: GitHub e Google Calendar (30/12/2026)
+
+Primeira rodada da PHASE 7 (External Integrations). Somente leitura e desligada
+por padrão (`JARVIS_GITHUB_ENABLED=false`,
+`JARVIS_GOOGLE_CALENDAR_ENABLED=false`).
+
+## O que foi entregue
+
+- **Cliente HTTP comum** — `jarvis/integrations/external_http.py`
+  (`ExternalHttpClient`, `ExternalIntegrationError`): só HTTPS, host exato em
+  lista permitida, sem credencial na URL, sem redirecionamento, só `GET` e
+  `POST`, prazo, limite de bytes, só `application/json` e códigos estáveis.
+- **GitHub** — `jarvis/integrations/github_client.py` (`GitHubClient`):
+  `list_assigned_issues()`, `list_open_pull_requests(owner, repo)` e
+  `status()`; token em `Authorization: Bearer`; `owner` e `repo` validados por
+  `^[A-Za-z0-9_.-]+$`; campo fechado por item; pull requests excluídas da
+  listagem de issues.
+- **Google Calendar** — `jarvis/integrations/google_calendar.py`
+  (`GoogleCalendarClient`): troca do refresh token em
+  `https://oauth2.googleapis.com/token`, access token só em memória renovado
+  quando faltam menos de 60 s, `list_upcoming_events(days)` com `days` de 1 a
+  30, `calendar_id` validado, RFC 3339 com fuso local e campos fechados (sem
+  descrição, participantes ou anexos).
+- **Contexto externo** — `jarvis/integrations/external_context.py`: reconhece
+  `minhas issues no github`, `issues atribuídas a mim`,
+  `pull requests abertas em <owner>/<repo> no github`, `minha agenda`,
+  `agenda de hoje`, `próximos compromissos` e `o que tenho no calendário`;
+  monta o bloco limitado por `JARVIS_EXTERNAL_MAX_OUTPUT_CHARS`.
+- **Chat** — `ConversationManager` liga o contexto externo ao turno; com a
+  flag desligada responde fixo com modelo `external`, sem chamar o modelo; sem
+  credencial responde que a integração não está configurada; falha de rede ou
+  de API vira linha de falha no prompt e o turno continua; o log guarda só o
+  provedor e o tipo do erro.
+- **Prompt** — `PromptBuilder.build_system_prompt` recebe
+  `external_context` e adiciona o bloco `Dados externos:` com a instrução de
+  tratar o texto como dado não confiável e não inventar itens. Sem bloco, o
+  prompt fica igual ao anterior.
+- **Rotas** — `GET /api/integrations/status`,
+  `GET /api/integrations/github/issues`,
+  `GET /api/integrations/github/repos/{owner}/{repo}/pulls` e
+  `GET /api/integrations/calendar/events`. Erros estáveis: `403`
+  `integration_disabled`, `422` `invalid_request`, `503`
+  `integration_not_configured`, `503` `integration_unavailable`, `503`
+  `integration_timeout` e `429` `integration_rate_limited`.
+- **Configuração** — flags e limites novos em `jarvis/core/config.py` e
+  `.env.example`.
+- **Testes** — `tests/test_external_http.py`, `tests/test_github_client.py`,
+  `tests/test_google_calendar.py`, `tests/test_external_chat.py`,
+  `tests/test_integrations_routes.py` e `tests/test_prompt_builder.py`, todos
+  com dublê de HTTP e fixtures JSON em `tests/fixtures/`.
+- **Documentação** — `README.md`, `docs/contrato-http.md`, `docs/TASKS.md`,
+  `docs/PHASE_7_PLAN.md` e
+  [test_plans/PHASE_7_EXTERNAL_INTEGRATIONS.md](../test_plans/PHASE_7_EXTERNAL_INTEGRATIONS.md).
+  Script de apoio: `scripts/check_external_integrations.py`
+  (`--message "..."` testa o chat).
+
+## Validação
+
+- Testes focados da fase: **107 passed** (inclui `tests/test_prompt_builder.py`),
+  exit 0 (8,82 s), em 30/12/2026.
+- Suíte completa (`pytest -q`): **668 passed**, exit 0 (103,15 s), em
+  30/12/2026.
+- **Validação manual**: pendente. Roteiro em
+  `test_plans/PHASE_7_EXTERNAL_INTEGRATIONS.md` (TC-01 a TC-10). O registro de
+  tempo e falhas vai na seção 6 do roteiro e depois nesta seção.
+
+---
+
 # Limpeza de código morto (30/12/2026)
 
 Aplicação dos 38 itens classificados como 🟢 (seguro para remover) no relatório

@@ -203,6 +203,20 @@ class Settings(BaseSettings):
     )
     automation_max_download_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
 
+    # Integrações externas (Fase 7). Somente leitura e desligadas por padrão.
+    github_enabled: bool = Field(default=False)
+    github_token: str = Field(default="")
+    github_api_url: str = Field(default="https://api.github.com")
+    google_calendar_enabled: bool = Field(default=False)
+    google_client_id: str = Field(default="")
+    google_client_secret: str = Field(default="")
+    google_refresh_token: str = Field(default="")
+    google_calendar_id: str = Field(default="primary")
+    external_timeout_seconds: float = Field(default=10.0, gt=0)
+    external_max_items: int = Field(default=5, ge=1, le=50)
+    external_max_response_bytes: int = Field(default=262144, ge=1)
+    external_max_output_chars: int = Field(default=4000, ge=100)
+
     @field_validator("automation_allowed_dirs", "automation_allowed_programs", mode="before")
     @classmethod
     def _split_automation_list(cls, value: object) -> object:

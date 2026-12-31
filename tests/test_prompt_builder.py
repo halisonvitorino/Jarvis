@@ -47,3 +47,28 @@ def test_system_prompt_identifica_o_assistente() -> None:
 
     assert "J.A.R.V.I.S." in system_prompt
     assert system_prompt == PromptBuilder.system_prompt
+
+
+def test_system_prompt_com_dados_externos_inclui_bloco_e_instrucao() -> None:
+    system_prompt = PromptBuilder.build_system_prompt(
+        external_context="Provedor: GitHub\nConsulta: agora\n1. #1 Titulo"
+    )
+
+    assert "Dados externos:" in system_prompt
+    assert "Provedor: GitHub" in system_prompt
+    assert "1. #1 Titulo" in system_prompt
+    assert PromptBuilder.external_instruction in system_prompt
+    assert "não confiáveis" in system_prompt
+    assert "Não invente itens." in system_prompt
+
+
+def test_system_prompt_sem_dados_externos_nao_tem_o_bloco() -> None:
+    system_prompt = PromptBuilder.build_system_prompt(
+        web_context="resultado",
+        knowledge="projeto Alpha",
+    )
+
+    assert "Resultados da busca na web:" in system_prompt
+    assert "Base de conhecimento" in system_prompt
+    assert "Dados externos:" not in system_prompt
+    assert PromptBuilder.external_instruction not in system_prompt

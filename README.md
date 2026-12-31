@@ -92,7 +92,7 @@ cd ../..
 npx playwright test                     # E2E (sobe o servidor de teste)
 ```
 
-A suíte atual executa **564 casos** de backend (`pytest -q`, revalidado em 30/12/2026), **78 casos** de frontend (`vitest run`, 9 arquivos) e **76 casos** E2E em 8 specs (`npx playwright test --list` em 26/12/2026). O
+A suíte atual executa **668 casos** de backend (`pytest -q`, revalidado em 30/12/2026), **78 casos** de frontend (`vitest run`, 9 arquivos) e **76 casos** E2E em 8 specs (`npx playwright test --list` em 26/12/2026). O
 workflow `.github/workflows/tests.yml` roda backend, frontend e E2E em jobs
 separados e publica a contagem coletada/aprovada/falha/ignorada de cada
 execução. Os testes não exigem `.env`, chaves nem rede: em `dev` a aplicação
@@ -219,6 +219,55 @@ sistema e a busca semântica recupera entradas em sessões novas.
 dispara a atualização. Desligue com `JARVIS_KNOWLEDGE_ENABLED=false`.
 Preferências pessoais (`gosto de`, `prefiro`, `não gosto de`, `não prefiro`)
 vão para o campo `preferencias` do perfil `default` e entram no prompt.
+
+## Integrações externas (Fase 7)
+
+A rodada 7.1 adiciona GitHub e Google Calendar **somente leitura** e
+**desligados por padrão**. Com as flags `JARVIS_GITHUB_ENABLED=false` e
+`JARVIS_GOOGLE_CALENDAR_ENABLED=false`, o chat e as rotas ficam iguais aos da
+Fase 6. O JARVIS não cria issue, não comenta, não altera código, não faz push
+e não cria, não edita nem apaga eventos.
+
+No chat, pedidos explícitos usam o contexto externo: `minhas issues no github`,
+`issues atribuídas a mim`,
+`pull requests abertas em <owner>/<repo> no github`, `minha agenda`,
+`agenda de hoje`, `próximos compromissos` e `o que tenho no calendário`. Com a
+flag desligada, o chat responde fixo (`A integração com o GitHub está
+desligada.` ou `A integração com o Google Calendar está desligada.`), com
+modelo `external`, sem chamar o modelo. Sem credencial com a flag ligada, o
+chat responde que a integração não está configurada. Falha de rede ou da API
+não derruba o turno; o log guarda só o provedor e o tipo do erro.
+
+Rotas: `GET /api/integrations/status`,
+`GET /api/integrations/github/issues`,
+`GET /api/integrations/github/repos/{owner}/{repo}/pulls` e
+`GET /api/integrations/calendar/events`. Nenhuma rota devolve token, client
+secret ou refresh token. O contrato está em
+[docs/contrato-http.md](docs/contrato-http.md).
+
+| Variável | Padrão | Uso |
+| --- | --- | --- |
+| `JARVIS_GITHUB_ENABLED` | `false` | Liga a integração com o GitHub |
+| `JARVIS_GITHUB_TOKEN` | vazio | Token pessoal (fine-grained) com leitura de Issues, Pull requests e Metadata |
+| `JARVIS_GITHUB_API_URL` | `https://api.github.com` | Base da API; só HTTPS e host permitido |
+| `JARVIS_GOOGLE_CALENDAR_ENABLED` | `false` | Liga a integração com o Google Calendar |
+| `JARVIS_GOOGLE_CLIENT_ID` | vazio | ID do cliente OAuth do Google |
+| `JARVIS_GOOGLE_CLIENT_SECRET` | vazio | Segredo do cliente OAuth do Google |
+| `JARVIS_GOOGLE_REFRESH_TOKEN` | vazio | Refresh token com escopo `calendar.readonly` |
+| `JARVIS_GOOGLE_CALENDAR_ID` | `primary` | Agenda consultada (`primary` ou e-mail validado) |
+| `JARVIS_EXTERNAL_TIMEOUT_SECONDS` | `10` | Prazo de cada chamada ao provedor |
+| `JARVIS_EXTERNAL_MAX_ITEMS` | `5` | Máximo de itens por consulta e por bloco de contexto |
+| `JARVIS_EXTERNAL_MAX_RESPONSE_BYTES` | `262144` | Limite de bytes de uma resposta de API |
+| `JARVIS_EXTERNAL_MAX_OUTPUT_CHARS` | `4000` | Teto do bloco externo no prompt |
+
+Para obter as credenciais fora do app: crie um fine-grained token no GitHub
+com leitura de Issues, Pull requests e Metadata e coloque em
+`JARVIS_GITHUB_TOKEN`. Para o Calendar, crie um cliente OAuth do tipo
+"Desktop" no Google Cloud, ative a Calendar API e gere um refresh token com
+escopo `https://www.googleapis.com/auth/calendar.readonly`; o app não abre tela
+de consentimento nesta fase. O plano está em
+[docs/PHASE_7_PLAN.md](docs/PHASE_7_PLAN.md) e o roteiro manual em
+[test_plans/PHASE_7_EXTERNAL_INTEGRATIONS.md](test_plans/PHASE_7_EXTERNAL_INTEGRATIONS.md).
 
 ## Voz e visão
 

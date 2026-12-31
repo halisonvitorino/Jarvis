@@ -32,6 +32,18 @@ from jarvis.integrations.provider_registry import (
     build_default_registry,
 )
 from jarvis.integrations.page_reader import PageReader
+from jarvis.integrations.external_context import (
+    detect_external_request,
+    disabled_reply,
+    failure_line,
+    format_calendar_events,
+    format_github_issues,
+    format_github_pulls,
+    not_configured_reply,
+)
+from jarvis.integrations.external_http import ExternalIntegrationError
+from jarvis.integrations.github_client import GitHubClient
+from jarvis.integrations.google_calendar import GoogleCalendarClient
 from jarvis.integrations.web_search import (
     WebSearch,
     extract_search_query,
@@ -69,6 +81,8 @@ WEB_PROVIDER = "web"
 #: Rótulo do provedor usado em respostas da base de conhecimento.
 KNOWLEDGE_PROVIDER = "knowledge"
 KNOWLEDGE_MODEL = "conhecimento"
+#: Rótulo do provedor usado em respostas fixas de integrações externas (Fase 7).
+EXTERNAL_PROVIDER = "external"
 
 # Palavras que encerram a frase declarada. Sem esta lista, a captura antiga
 # gravava a frase inteira: "meu nome é João e sou dev" virava
@@ -183,6 +197,9 @@ class ConversationManager:
     web_search: Any | None = None
     #: Pesquisa aprofundada (Fase 6). Opcional: os testes injetam um dublê.
     web_research: Any | None = None
+    #: Clientes de integrações externas (Fase 7). Opcionais nos testes.
+    github_client: Any | None = None
+    google_calendar_client: Any | None = None
     model_router: ModelRouter = field(init=False)
     prompt_builder: PromptBuilder = field(default_factory=PromptBuilder)
     _session_locks: dict[str, RLock] = field(default_factory=dict, init=False, repr=False)
@@ -268,6 +285,13 @@ class ConversationManager:
                 max_total_chars=settings.web_max_total_chars,
                 max_chars_per_page=settings.web_read_max_chars,
             )
+
+        if self.github_client is None and getattr(settings, "github_enabled", False):
+            self.github_client = GitHubClient(settings)
+        if self.google_calendar_client is None and getattr(
+            settings, "google_calendar_enabled", False
+        ):
+            self.google_calendar_client = GoogleCalendarClient(settings)
 
     def create_session(self, title: str = "Nova conversa") -> ChatSession:
         return self.session_manager.create_session(title)
@@ -500,6 +524,7 @@ class ConversationManager:
         if relevant_memories:
             history.append("memórias relevantes: " + " | ".join(relevant_memories))
         web_context, web_compare = self._web_context(message)
+        external_context = self._external_context(message)
         prompt = self.prompt_builder.build_prompt(message, history)
         system_prompt = self.prompt_builder.build_system_prompt(
             profile=self._profile_context(),
@@ -508,6 +533,7 @@ class ConversationManager:
             voice_mode=voice_mode,
             web_compare=web_compare,
             knowledge=self._knowledge_context(),
+            external_context=external_context,
         )
         return prompt, system_prompt
 
@@ -598,6 +624,8 @@ class ConversationManager:
             model = WEB_PROVIDER
         elif used_provider == KNOWLEDGE_PROVIDER:
             model = KNOWLEDGE_MODEL
+        elif used_provider == EXTERNAL_PROVIDER:
+            model = EXTERNAL_PROVIDER
         else:
             model = used_model or self.model_router.resolve_model(used_provider)
         self._remember_session_llm(session_key, used_provider, model)
@@ -784,6 +812,82 @@ class ConversationManager:
             return f'Guardei na base de conhecimento ({kind}): "{title}".'
         return f'Já estava na base de conhecimento ({kind}): "{title}".'
 
+    def _external_enabled(self, provider: str) -> bool:
+        """Flag da integração externa no Settings (padrão desligado)."""
+        if provider == "github":
+            return bool(getattr(self.settings, "github_enabled", False))
+        if provider == "google_calendar":
+            return bool(getattr(self.settings, "google_calendar_enabled", False))
+        return False
+
+    def _external_client(self, provider: str) -> Any | None:
+        if provider == "github":
+            return self.github_client
+        if provider == "google_calendar":
+            return self.google_calendar_client
+        return None
+
+    @staticmethod
+    def _external_configured(client: Any) -> bool:
+        status_fn = getattr(client, "status", None)
+        if not callable(status_fn):
+            return False
+        try:
+            status = status_fn()
+        except Exception as exc:  # noqa: BLE001 - integração é opcional
+            logger.warning(
+                "Falha ao consultar o estado da integração externa (%s).",
+                type(exc).__name__,
+            )
+            return False
+        return bool(isinstance(status, dict) and status.get("configured"))
+
+    def _external_reply(self, message: str) -> str | None:
+        """Resposta fixa de integração desligada ou sem credencial (Fase 7)."""
+        request = detect_external_request(message)
+        if request is None:
+            return None
+        if not self._external_enabled(request.provider):
+            return disabled_reply(request.provider)
+        client = self._external_client(request.provider)
+        if client is None or not self._external_configured(client):
+            return not_configured_reply(request.provider)
+        return None
+
+    def _external_context(self, message: str) -> str:
+        """Bloco externo para o prompt, ou linha de falha (Fase 7).
+
+        Falha de rede ou da API nunca derruba o turno. O log guarda só o
+        provedor e o tipo do erro (D-04).
+        """
+        request = detect_external_request(message)
+        if request is None or not self._external_enabled(request.provider):
+            return ""
+        client = self._external_client(request.provider)
+        if client is None or not self._external_configured(client):
+            return ""
+        max_chars = int(getattr(self.settings, "external_max_output_chars", 4000))
+        consulted_at = now_context()
+        try:
+            if request.provider == "github":
+                if request.kind == "issues":
+                    items = client.list_assigned_issues()
+                    return format_github_issues(items, consulted_at, max_chars)
+                items = client.list_open_pull_requests(request.owner, request.repo)
+                return format_github_pulls(items, consulted_at, max_chars)
+            items = client.list_upcoming_events(request.days)
+            return format_calendar_events(items, consulted_at, max_chars)
+        except Exception as exc:  # noqa: BLE001 - integração é opcional
+            error_type = (
+                exc.code if isinstance(exc, ExternalIntegrationError) else type(exc).__name__
+            )
+            logger.warning(
+                "Falha na integração externa (provedor=%s, erro=%s).",
+                request.provider,
+                error_type,
+            )
+            return failure_line(request.provider)
+
     def _automation_reply(self, session_key: str, message: str) -> str | None:
         """Resposta de um comando de automação, ou ``None`` para o provedor.
 
@@ -858,6 +962,17 @@ class ConversationManager:
                     message,
                     command_reply,
                     AUTOMATION_PROVIDER,
+                    request_key,
+                )
+
+            external_reply = self._external_reply(message)
+            if external_reply is not None:
+                return self._finalize_turn(
+                    session_id,
+                    session_key,
+                    message,
+                    external_reply,
+                    EXTERNAL_PROVIDER,
                     request_key,
                 )
 
@@ -1079,6 +1194,22 @@ class ConversationManager:
                         message,
                         command_reply,
                         AUTOMATION_PROVIDER,
+                        request_key,
+                    ),
+                }
+                return
+
+            external_reply = self._external_reply(message)
+            if external_reply is not None:
+                yield {"type": "delta", "text": external_reply}
+                yield {
+                    "type": "done",
+                    "result": self._finalize_turn(
+                        session_id,
+                        session_key,
+                        message,
+                        external_reply,
+                        EXTERNAL_PROVIDER,
                         request_key,
                     ),
                 }

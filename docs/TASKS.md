@@ -303,7 +303,7 @@ Integrar sistemas externos.
 ## Google
 
 - [ ] Gmail
-- [ ] Google Calendar
+- [x] Google Calendar - rodada 7.1 (30/12/2026): somente leitura e desligada por padrão; `GoogleCalendarClient` renova o token em memória e lista próximos eventos com campos fechados; chat reconhece `minha agenda`, `agenda de hoje`, `próximos compromissos` e `o que tenho no calendário`; rotas `GET /api/integrations/status` e `GET /api/integrations/calendar/events`; testes em `tests/test_google_calendar.py`
 - [ ] Google Drive
 - [ ] Google Workspace
 
@@ -313,7 +313,7 @@ Integrar sistemas externos.
 
 ## Desenvolvimento
 
-- [ ] GitHub
+- [x] GitHub - rodada 7.1 (30/12/2026): somente leitura e desligado por padrão; `GitHubClient` lista issues atribuídas e pull requests abertas com campos fechados; chat reconhece `minhas issues no github`, `issues atribuídas a mim` e `pull requests abertas em <owner>/<repo> no github`; rotas `GET /api/integrations/status`, `GET /api/integrations/github/issues` e `GET /api/integrations/github/repos/{owner}/{repo}/pulls`; testes em `tests/test_github_client.py`
 
 ## Casa Inteligente
 

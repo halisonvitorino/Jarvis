@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "summary": "Reuniao de equipe",
+      "start": {"dateTime": "2026-12-30T15:00:00-03:00"},
+      "end": {"dateTime": "2026-12-30T16:00:00-03:00"},
+      "location": "Sala 1",
+      "htmlLink": "https://www.google.com/calendar/event?eid=abc",
+      "description": "descricao privada",
+      "attendees": [{"email": "pessoa@example.com"}],
+      "attachments": [{"fileUrl": "https://example.com/a.pdf"}]
+    },
+    {
+      "summary": "Ferias",
+      "start": {"date": "2026-12-31"},
+      "end": {"date": "2027-01-02"},
+      "htmlLink": "https://www.google.com/calendar/event?eid=def"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "number": 42,
+    "title": "Corrigir login",
+    "html_url": "https://github.com/acme/app/issues/42",
+    "state": "open",
+    "updated_at": "2026-12-29T10:00:00Z",
+    "repository_url": "https://api.github.com/repos/acme/app",
+    "body": "texto do corpo da issue",
+    "user": {"login": "outro"},
+    "labels": [{"name": "bug"}]
+  },
+  {
+    "number": 7,
+    "title": "PR aberta no endpoint de issues",
+    "html_url": "https://github.com/acme/app/pull/7",
+    "state": "open",
+    "updated_at": "2026-12-28T09:00:00Z",
+    "repository_url": "https://api.github.com/repos/acme/app",
+    "pull_request": {"url": "https://api.github.com/repos/acme/app/pulls/7"}
+  },
+  {
+    "number": 99,
+    "title": "Atualizar dependencias",
+    "html_url": "https://github.com/acme/outro/issues/99",
+    "state": "open",
+    "updated_at": "2026-12-27T08:00:00Z",
+    "repository": {"full_name": "acme/outro"}
+  }
+]

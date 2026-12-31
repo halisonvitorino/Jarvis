@@ -1,0 +1,19 @@
+[
+  {
+    "number": 7,
+    "title": "Adiciona teste",
+    "html_url": "https://github.com/acme/app/pull/7",
+    "state": "open",
+    "updated_at": "2026-12-28T09:00:00Z",
+    "body": "corpo da pull request",
+    "user": {"login": "outro"},
+    "requested_reviewers": [{"login": "revisor"}]
+  },
+  {
+    "number": 8,
+    "title": "Corrige documentacao",
+    "html_url": "https://github.com/acme/app/pull/8",
+    "state": "open",
+    "updated_at": "2026-12-29T09:00:00Z"
+  }
+]

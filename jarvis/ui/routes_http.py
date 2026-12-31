@@ -23,6 +23,9 @@ from jarvis.integrations.ai_client import (
     AllProvidersUnavailableError,
     VisionUnsupportedError,
 )
+from jarvis.integrations.external_http import ExternalIntegrationError
+from jarvis.integrations.github_client import GitHubClient
+from jarvis.integrations.google_calendar import GoogleCalendarClient
 from jarvis.ui.schemas import (
     CaptureRequest,
     ChatRequest,
@@ -54,6 +57,43 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 ALLOWED_IMAGE_MIME = frozenset({"image/png", "image/jpeg", "image/webp"})
 #: Intervalo mínimo entre duas capturas de tela, em segundos (D-006).
 CAPTURE_INTERVAL_SECONDS = 2.0
+#: Erro de integração externa (Fase 7): (HTTP, código estável).
+_INTEGRATION_ERRORS: dict[str, tuple[int, str]] = {
+    "disabled": (403, "integration_disabled"),
+    "invalid_request": (422, "invalid_request"),
+    "not_configured": (503, "integration_not_configured"),
+    "unavailable": (503, "integration_unavailable"),
+    "unauthorized": (503, "integration_unavailable"),
+    "invalid_response": (503, "integration_unavailable"),
+    "timeout": (503, "integration_timeout"),
+    "rate_limited": (429, "integration_rate_limited"),
+}
+_INTEGRATION_MESSAGES: dict[str, str] = {
+    "integration_disabled": "A integração está desligada.",
+    "invalid_request": "Pedido inválido para a integração.",
+    "integration_not_configured": "A integração não está configurada.",
+    "integration_unavailable": "A integração está indisponível no momento.",
+    "integration_timeout": "A integração excedeu o prazo de resposta.",
+    "integration_rate_limited": "O provedor limitou as requisições. Tente de novo mais tarde.",
+}
+
+
+def _integration_error(exc: ExternalIntegrationError) -> JSONResponse:
+    """Converte erro de integração em resposta estável, sem detalhe interno."""
+    status, code = _INTEGRATION_ERRORS.get(exc.code, (503, "integration_unavailable"))
+    return JSONResponse(
+        status_code=status,
+        content={"error": code, "message": _INTEGRATION_MESSAGES[code]},
+    )
+
+
+def _parse_int_param(value: str | None, name: str) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(str(value).strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} deve ser um número inteiro.") from exc
 
 
 def build_http_router(
@@ -74,6 +114,12 @@ def build_http_router(
     last_capture: dict[str, float] = {}
     wake_word_provider = get_wake_word or (lambda: None)
     speech_cache = TTSCache()
+    github_client = getattr(conversation_manager, "github_client", None) or GitHubClient(
+        current_settings
+    )
+    calendar_client = getattr(
+        conversation_manager, "google_calendar_client", None
+    ) or GoogleCalendarClient(current_settings)
 
     @router.get("/", response_class=FileResponse)
     def index() -> FileResponse:
@@ -399,6 +445,59 @@ def build_http_router(
                 },
             )
         return {"enabled": True, **result}
+
+    @router.get("/api/integrations/status")
+    def integrations_status() -> dict[str, Any]:
+        """Estado das integrações externas e limites, sem segredos (Fase 7)."""
+        return {
+            "github": github_client.status(),
+            "google_calendar": calendar_client.status(),
+            "limits": {
+                "timeout_seconds": current_settings.external_timeout_seconds,
+                "max_items": current_settings.external_max_items,
+                "max_output_chars": current_settings.external_max_output_chars,
+            },
+        }
+
+    @router.get("/api/integrations/github/issues")
+    def github_issues(limit: str | None = None) -> Any:
+        """Lista issues atribuídas ao usuário (somente leitura)."""
+        try:
+            parsed_limit = _parse_int_param(limit, "limit")
+            return {"items": github_client.list_assigned_issues(parsed_limit)}
+        except ValueError as exc:
+            return _integration_error(ExternalIntegrationError("invalid_request", str(exc)))
+        except ExternalIntegrationError as exc:
+            return _integration_error(exc)
+
+    @router.get("/api/integrations/github/repos/{owner}/{repo}/pulls")
+    def github_pulls(owner: str, repo: str, limit: str | None = None) -> Any:
+        """Lista pull requests abertas de um repositório (somente leitura)."""
+        try:
+            parsed_limit = _parse_int_param(limit, "limit")
+            return {
+                "items": github_client.list_open_pull_requests(owner, repo, parsed_limit)
+            }
+        except ValueError as exc:
+            return _integration_error(ExternalIntegrationError("invalid_request", str(exc)))
+        except ExternalIntegrationError as exc:
+            return _integration_error(exc)
+
+    @router.get("/api/integrations/calendar/events")
+    def calendar_events(days: str | None = None) -> Any:
+        """Lista os próximos eventos da agenda (somente leitura)."""
+        try:
+            parsed_days = _parse_int_param(days, "days")
+            items = (
+                calendar_client.list_upcoming_events()
+                if parsed_days is None
+                else calendar_client.list_upcoming_events(parsed_days)
+            )
+            return {"items": items}
+        except ValueError as exc:
+            return _integration_error(ExternalIntegrationError("invalid_request", str(exc)))
+        except ExternalIntegrationError as exc:
+            return _integration_error(exc)
 
     @router.get("/api/voice/wake-word")
     def wake_word_status() -> dict[str, Any]:
