@@ -21,6 +21,7 @@ env/
 # Runtime data (bancos, memória vetorial, áudio e capturas nunca são versionados)
 data/
 logs/
+*.log
 *.db
 *.db-wal
 *.db-shm

@@ -193,9 +193,11 @@ class SafetyPolicy:
     def resolve_folder(self, value: str | Path) -> Path:
         """Resolve uma pasta existente para abrir no explorador.
 
-        Aceita os apelidos das pastas do usuário (downloads, documentos, ...),
-        caminhos dentro das pastas permitidas e caminhos dentro da pasta do
-        usuário. Texto vazio abre a pasta do usuário.
+        Aceita somente os apelidos conhecidos das pastas do usuário
+        (downloads, documentos, ...), subpastas desses apelidos e caminhos
+        dentro das pastas permitidas. Texto vazio e os apelidos da pasta
+        pessoal abrem apenas a raiz da home; uma subpasta arbitrária da home
+        não é permitida só por estar dentro dela.
 
         Raises:
             PathNotAllowed: A pasta não existe ou está fora do permitido.
@@ -207,20 +209,37 @@ class SafetyPolicy:
         filtered = _fold(text)
         if not filtered or filtered in {".", "pasta", "pasta pessoal"}:
             return home
-        alias = FOLDER_ALIASES.get(filtered)
+
+        alias_roots = {
+            (home / folder).resolve()
+            for folder in set(FOLDER_ALIASES.values())
+            if folder
+        }
+        allowed_bases = [*self.allowed_dirs(), *alias_roots]
         raw = Path(text).expanduser()
         candidates: list[Path] = []
+
+        alias = FOLDER_ALIASES.get(filtered)
         if alias is not None:
             candidates.append(home / alias if alias else home)
+
+        # Apelido com subpasta: "downloads/projeto" ou
+        # "documentos\\projeto". O apelido precisa ser o primeiro trecho;
+        # o restante continua preso à raiz conhecida pelos testes de base.
+        parts = [part for part in re.split(r"[\\/]+", text) if part]
+        if len(parts) > 1:
+            first_alias = FOLDER_ALIASES.get(_fold(parts[0]))
+            if first_alias:
+                candidates.append(home / first_alias / Path(*parts[1:]))
+
         if raw.is_absolute():
             candidates.append(raw)
         else:
-            candidates.append(home / raw)
             for base in self.allowed_dirs():
                 candidates.append(base / raw)
                 candidates.append(base.parent / raw)
             candidates.append(PROJECT_ROOT / raw)
-        bases = [*self.allowed_dirs(), home]
+
         for candidate in candidates:
             try:
                 resolved = candidate.resolve()
@@ -228,8 +247,11 @@ class SafetyPolicy:
                 continue
             if not resolved.is_dir():
                 continue
-            if resolved == home or any(
-                resolved == base or base in resolved.parents for base in bases
+            if resolved == home and alias == "":
+                return resolved
+            if any(
+                resolved == base or base in resolved.parents
+                for base in allowed_bases
             ):
                 return resolved
         raise PathNotAllowed(

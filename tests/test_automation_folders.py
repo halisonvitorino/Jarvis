@@ -106,6 +106,46 @@ def test_open_folder_recusa_pasta_fora_do_permitido(
         files.open_folder(str(fora), policy, opener=lambda _: None)
 
 
+def test_open_folder_recusa_subpasta_arbitraria_da_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    casa = tmp_path / "home"
+    (casa / ".ssh").mkdir(parents=True)
+    (casa / "AppData").mkdir()
+    (casa / "projeto-pessoal").mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: casa))
+    policy = SafetyPolicy(_settings(tmp_path))
+
+    for pedido in (
+        str(casa / ".ssh"),
+        str(casa / "AppData"),
+        str(casa / "projeto-pessoal"),
+        ".ssh",
+        "AppData",
+        "projeto-pessoal",
+    ):
+        with pytest.raises(PathNotAllowed):
+            files.open_folder(pedido, policy, opener=lambda _: None)
+
+
+def test_open_folder_aceita_apelido_e_subpasta_do_apelido(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    casa = tmp_path / "home"
+    projeto = casa / "Downloads" / "projeto"
+    projeto.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: casa))
+    policy = SafetyPolicy(_settings(tmp_path))
+    abertas: list[str] = []
+
+    result = files.open_folder("downloads/projeto", policy, opener=abertas.append)
+
+    assert result["path"] == str(projeto.resolve())
+    assert abertas == [str(projeto.resolve())]
+    assert policy.resolve_folder(str(projeto)) == projeto.resolve()
+    assert policy.resolve_folder("pasta pessoal") == casa.resolve()
+
+
 def test_open_folder_apelido_downloads_usa_pasta_do_usuario(tmp_path: Path) -> None:
     policy = SafetyPolicy(_settings(tmp_path))
     downloads = Path.home() / "Downloads"

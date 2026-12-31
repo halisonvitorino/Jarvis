@@ -82,6 +82,13 @@ def test_audio_start_durante_a_fala_interrompe_e_abre_a_captura(make_client) -> 
         )
         enviar(ws, type="audio_end", session_id="sess-ok")
         fim = _ler_ate(ws, lambda m: m.get("type") == "transcript")
+        # O transcript é enviado antes de a tarefa do turno começar. O
+        # segundo estado speaking prova que o manager já recebeu a nova
+        # pergunta e produziu a resposta.
+        _ler_ate(
+            ws,
+            lambda m: m.get("type") == "state" and m.get("value") == "speaking",
+        )
 
     estados = [m.get("value") for m in depois if m.get("type") == "state"]
     quadros = [m for m in depois if m.get("type") == "audio" and m.get("bands")]
@@ -104,9 +111,17 @@ def test_texto_novo_durante_a_fala_interrompe(make_client) -> None:
         _fala(ws)
 
         enviar(ws, type="user_text", text="segunda", session_id="sess-ok")
+        # Não sincronizar só pelo transcript: ele é o eco da entrada e sai
+        # antes de start_turn agendar a tarefa. O speaking do segundo turno
+        # prova que o manager já foi chamado; até ele, nenhum idle pode
+        # aparecer, pois o primeiro turno foi interrompido.
         depois = _ler_ate(
             ws,
-            lambda m: m.get("type") == "transcript" and m.get("text") == "segunda",
+            lambda m: m.get("type") == "state" and m.get("value") == "speaking",
+        )
+        assert any(
+            m.get("type") == "transcript" and m.get("text") == "segunda"
+            for m in depois
         )
 
     estados = [m.get("value") for m in depois if m.get("type") == "state"]
