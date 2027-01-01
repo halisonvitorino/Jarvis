@@ -31,7 +31,7 @@ texto de exceção interna ou corpo de erro de provedor.
 | GET | `/api/integrations/status` | — | `{github: {enabled, configured}, google_calendar: {enabled, configured}, limits: {timeout_seconds, max_items, max_output_chars}}` (Fase 7, sem segredo) |
 | GET | `/api/integrations/github/issues` | `?limit=` (até `JARVIS_EXTERNAL_MAX_ITEMS`) | `{items: [{number, title, repository, url, state, updated_at}], truncated}`; `truncated=true` quando a paginação atinge 10 páginas sem completar o limite |
 | GET | `/api/integrations/github/repos/{owner}/{repo}/pulls` | `?limit=` | `{items: [{number, title, url, state, updated_at}]}` |
-| GET | `/api/integrations/calendar/events` | `?days=` (1 a 30, padrão 7) | `{items: [{title, start, end, location, link, all_day}]}` |
+| GET | `/api/integrations/calendar/events` | `?days=` (1 a 30, padrão 7), `?scope=today`/`?scope=upcoming` | `{items: [{title, start, end, location, link, all_day}], truncated}` |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
 
 ### Integrações externas (Fase 7)
@@ -44,7 +44,7 @@ limite de corpo já existentes.
 | Código | Erro | Situação |
 | --- | --- | --- |
 | `403` | `integration_disabled` | Flag da integração desligada |
-| `422` | `invalid_request` | `owner`, `repo`, `calendar_id`, `limit` ou `days` inválidos |
+| `422` | `invalid_request` | `owner`, `repo`, `calendar_id`, `limit`, `days` ou `scope` inválidos |
 | `503` | `integration_not_configured` | Flag ligada, credencial ausente |
 | `503` | `integration_unavailable` | Falha do provedor, `401`/`403` ou resposta inválida |
 | `503` | `integration_timeout` | Prazo da chamada externa esgotado |
@@ -52,6 +52,27 @@ limite de corpo já existentes.
 
 Nenhuma resposta, rota ou log expõe token, client secret, refresh token ou
 cabeçalho `Authorization`.
+
+### Agenda do Google Calendar (F71-03)
+
+`GET /api/integrations/calendar/events` devolve `{items, truncated}` com os
+campos fechados `title`, `start`, `end`, `location`, `link` e `all_day`.
+Parâmetros:
+
+- sem parâmetro: próximos 7 dias, janela móvel a partir de agora;
+- `?days=1..30`: janela móvel de `days` dias a partir de agora;
+- `?scope=upcoming`: equivalente ao padrão e pode combinar com `days`;
+- `?scope=today`: restante do dia civil local, de agora até a próxima
+  meia-noite local (não é janela de 24 horas);
+- `?scope=today` combinado com `days` é rejeitado com
+  `422`/`invalid_request`, para não criar semântica ambígua;
+- `scope` fora de `today`/`upcoming` é rejeitado com `422`/`invalid_request`.
+
+`truncated=true` quando há pelo menos um evento além de
+`JARVIS_EXTERNAL_MAX_ITEMS` ou quando a resposta traz `nextPageToken` não
+vazio. O cliente pede `maxResults = limite + 1` e não segue nem expõe
+`nextPageToken`; nenhum total é inventado. No chat, o bloco inclui aviso curto
+quando `truncated=true`.
 
 ### Issues atribuídas do GitHub (F71-02)
 

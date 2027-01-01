@@ -63,7 +63,7 @@ implementação:
 | --- | --- |
 | `jarvis/integrations/external_http.py` | Cliente HTTP comum: `GET`/`POST` em host permitido, HTTPS, sem redirecionamento, prazo, limite de bytes, JSON válido, erro de domínio |
 | `jarvis/integrations/github_client.py` | `GitHubClient`: `list_assigned_issues()`, `list_open_pull_requests(owner, repo)` e `status()` |
-| `jarvis/integrations/google_calendar.py` | `GoogleCalendarClient`: renovar token em memória e `list_upcoming_events(days)` |
+| `jarvis/integrations/google_calendar.py` | `GoogleCalendarClient`: renovar token em memória, `list_upcoming_events(days)`, `list_today_events()` e `CalendarEventsResult(items, truncated)` |
 | `jarvis/integrations/external_context.py` | Reconhecer pedidos explícitos no chat e montar o bloco de contexto limitado para o prompt |
 | `jarvis/brain/conversation_manager.py` | Ligar o contexto externo ao turno; responder fixo quando a flag está desligada; falha não derruba o turno |
 | `jarvis/brain/prompt_builder.py` | Bloco "Dados externos" e instrução de tratar o conteúdo como dado não confiável |
@@ -148,7 +148,13 @@ Como obter as credenciais (fora do app, documentado no README):
   `JARVIS_GOOGLE_CALENDAR_ID` (`primary` ou formato de e-mail simples). Monta
   `timeMin` (agora) e `timeMax` (agora + dias) em RFC 3339 com fuso local e
   chama `GET /calendar/v3/calendars/{calendar_id}/events` com
-  `singleEvents=true`, `orderBy=startTime` e `maxResults` até o limite.
+  `singleEvents=true`, `orderBy=startTime` e `maxResults` = limite + 1.
+- `list_today_events()` cobre o restante do dia civil local: `timeMin` é agora
+  e `timeMax` é a próxima meia-noite na data civil local (não `agora + 24h`).
+- Ambos devolvem `CalendarEventsResult(items, truncated)`. `truncated=true`
+  quando há pelo menos um evento válido além do limite ou quando a resposta traz
+  `nextPageToken` não vazio; o token não é seguido nem exposto. Entradas que não
+  sejam `dict` são ignoradas e não contam para truncamento.
 - Devolve só: título, início, fim, local, link e se é dia inteiro. Campos
   ausentes viram texto vazio. Nenhum participante, descrição ou anexo vai para
   o prompt nesta rodada.
@@ -182,11 +188,11 @@ Como obter as credenciais (fora do app, documentado no README):
 | GET | `/api/integrations/status` | `{github: {enabled, configured}, google_calendar: {enabled, configured}, limits: {timeout_seconds, max_items, max_output_chars}}` |
 | GET | `/api/integrations/github/issues` | `{items: [{number, title, repository, url, state, updated_at}], truncated}`; aceita `?limit=` até o teto; `truncated=true` quando a paginação atinge 10 páginas sem completar o limite |
 | GET | `/api/integrations/github/repos/{owner}/{repo}/pulls` | `{items: [{number, title, url, state, updated_at}]}`; aceita `?limit=` |
-| GET | `/api/integrations/calendar/events` | `{items: [{title, start, end, location, link, all_day}]}`; aceita `?days=` (1 a 30) |
+| GET | `/api/integrations/calendar/events` | `{items: [{title, start, end, location, link, all_day}], truncated}`; aceita `?days=` (1 a 30), `?scope=today` e `?scope=upcoming`; `scope=today` com `days` é rejeitado |
 
 Erros estáveis: `403`/`integration_disabled` com a flag desligada;
-`422`/`invalid_request` para `owner`, `repo`, `calendar_id`, `limit` ou `days`
-inválidos; `503`/`integration_not_configured` sem credencial;
+`422`/`invalid_request` para `owner`, `repo`, `calendar_id`, `limit`, `days` ou
+`scope` inválidos; `503`/`integration_not_configured` sem credencial;
 `503`/`integration_unavailable` em falha do provedor; `503`/`integration_timeout`
 em prazo; `429`/`integration_rate_limited` quando o provedor limita.
 

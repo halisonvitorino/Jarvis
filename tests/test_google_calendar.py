@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,7 +11,10 @@ import pytest
 
 from jarvis.core.config import load_settings
 from jarvis.integrations.external_http import ExternalIntegrationError
-from jarvis.integrations.google_calendar import GoogleCalendarClient
+from jarvis.integrations.google_calendar import (
+    CalendarEventsResult,
+    GoogleCalendarClient,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SECRET = "client_secret_de_teste"
@@ -99,11 +102,13 @@ def test_troca_refresh_token_e_consulta_eventos() -> None:
     query = parse_qs(parts.query)
     assert query["singleEvents"] == ["true"]
     assert query["orderBy"] == ["startTime"]
-    assert query["maxResults"] == ["5"]
+    assert query["maxResults"] == ["6"]
     assert query["timeMin"] == ["2026-12-30T12:00:00-03:00"]
     assert query["timeMax"] == ["2027-01-02T12:00:00-03:00"]
     assert api_call["headers"]["Authorization"] == f"Bearer {ACCESS}"
-    assert len(events) == 2
+    assert isinstance(events, CalendarEventsResult)
+    assert len(events.items) == 2
+    assert events.truncated is False
 
 
 def test_access_token_fica_em_memoria() -> None:
@@ -156,7 +161,8 @@ def test_parsing_de_evento_com_data_e_dia_inteiro_com_lista_fechada() -> None:
         now=_now,
     )
 
-    events = client.list_upcoming_events()
+    result = client.list_upcoming_events()
+    events = result.items
 
     assert events[0] == {
         "title": "Reuniao de equipe",
@@ -189,7 +195,10 @@ def test_eventos_limitados_ao_maximo_de_itens() -> None:
         now=_now,
     )
 
-    assert len(client.list_upcoming_events()) == 1
+    result = client.list_upcoming_events()
+
+    assert len(result.items) == 1
+    assert result.truncated is True
 
 
 @pytest.mark.parametrize("days", [0, 31, -1, True, "7"])
@@ -353,3 +362,165 @@ def test_resposta_sem_access_token_vira_invalid_response() -> None:
     with pytest.raises(ExternalIntegrationError) as exc:
         client.list_upcoming_events()
     assert exc.value.code == "invalid_response"
+
+
+_TZ_MINUS_3 = timezone(timedelta(hours=-3))
+
+
+def _client_at(now_value: datetime, payload, **overrides):
+    token_http = _token_http()
+    api_http = FakeHttp(payload=payload)
+    client = GoogleCalendarClient(
+        _settings(**overrides),
+        token_http=token_http,
+        api_http=api_http,
+        monotonic=Clock(),
+        now=lambda: now_value,
+    )
+    return client, api_http, token_http
+
+
+def _query(api_http: FakeHttp) -> dict[str, list[str]]:
+    parts = urlsplit(str(api_http.calls[0]["url"]))
+    return parse_qs(parts.query)
+
+
+def _event(summary: str) -> dict:
+    return {
+        "summary": summary,
+        "start": {"dateTime": "2027-01-01T15:00:00-03:00"},
+        "end": {"dateTime": "2027-01-01T16:00:00-03:00"},
+    }
+
+
+def test_hoje_a_tarde_termina_na_proxima_meia_noite_local() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    client, api_http, _ = _client_at(now, {"items": []})
+
+    client.list_today_events()
+
+    query = _query(api_http)
+    assert query["timeMin"] == ["2027-01-01T14:30:00-03:00"]
+    assert query["timeMax"] == ["2027-01-02T00:00:00-03:00"]
+
+
+def test_hoje_perto_da_meia_noite_nao_estende_24_horas() -> None:
+    now = datetime(2027, 1, 1, 23, 59, 30, tzinfo=_TZ_MINUS_3)
+    client, api_http, _ = _client_at(now, {"items": []})
+
+    client.list_today_events()
+
+    query = _query(api_http)
+    assert query["timeMin"] == ["2027-01-01T23:59:30-03:00"]
+    assert query["timeMax"] == ["2027-01-02T00:00:00-03:00"]
+
+
+class _TransitionTz(tzinfo):
+    """Fuso de teste: -03:00 até 01/01/2027 e -02:00 depois."""
+
+    def utcoffset(self, dt):
+        offset = -3 if dt is not None and dt.date() <= date(2027, 1, 1) else -2
+        return timedelta(hours=offset)
+
+    def dst(self, dt):
+        return timedelta(0)
+
+    def tzname(self, dt):
+        return "TEST"
+
+
+def test_hoje_usa_data_civil_local_e_nao_mais_24_horas() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TransitionTz())
+    client, api_http, _ = _client_at(now, {"items": []})
+
+    client.list_today_events()
+
+    query = _query(api_http)
+    assert query["timeMin"] == ["2027-01-01T14:30:00-03:00"]
+    assert query["timeMax"] == ["2027-01-02T00:00:00-02:00"]
+
+
+def test_truncamento_por_item_extra() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    payload = {"items": [_event("A"), _event("B"), _event("C")]}
+    client, api_http, _ = _client_at(
+        now, payload, external_max_items=2
+    )
+
+    result = client.list_upcoming_events()
+
+    assert _query(api_http)["maxResults"] == ["3"]
+    assert [item["title"] for item in result.items] == ["A", "B"]
+    assert result.truncated is True
+
+
+def test_sem_truncamento_no_limite_exato() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    payload = {"items": [_event("A"), _event("B")]}
+    client, api_http, _ = _client_at(now, payload, external_max_items=2)
+
+    result = client.list_upcoming_events()
+
+    assert _query(api_http)["maxResults"] == ["3"]
+    assert len(result.items) == 2
+    assert result.truncated is False
+
+
+def test_truncamento_por_next_page_token_sem_expor_token() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    payload = {
+        "items": [_event("A"), _event("B")],
+        "nextPageToken": "token_secreto_de_pagina",
+    }
+    client, _, _ = _client_at(now, payload, external_max_items=2)
+
+    result = client.list_upcoming_events()
+
+    assert len(result.items) == 2
+    assert result.truncated is True
+    serialized = json.dumps({"items": result.items, "truncated": result.truncated})
+    assert "token_secreto_de_pagina" not in serialized
+    assert "nextPageToken" not in serialized
+
+
+def test_entrada_nao_dict_nao_conta_para_truncamento() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    payload = {"items": [_event("A"), "lixo", _event("B")]}
+    client, _, _ = _client_at(now, payload, external_max_items=2)
+
+    result = client.list_upcoming_events()
+
+    assert len(result.items) == 2
+    assert result.truncated is False
+
+
+def test_resultado_nao_expoe_campos_fechados_nem_segredos() -> None:
+    now = datetime(2027, 1, 1, 14, 30, 0, tzinfo=_TZ_MINUS_3)
+    event = dict(_event("A"))
+    event.update(
+        {
+            "description": "descricao privada",
+            "attendees": [{"email": "pessoa@example.com"}],
+            "attachments": [{"fileUrl": "https://example.com/a.pdf"}],
+        }
+    )
+    payload = {"items": [event], "nextPageToken": "p1"}
+    client, _, _ = _client_at(now, payload, external_max_items=2)
+
+    result = client.list_today_events()
+    serialized = json.dumps(
+        {"items": result.items, "truncated": result.truncated, "status": client.status()}
+    )
+
+    assert result.truncated is True
+    for forbidden in (
+        "descricao privada",
+        "pessoa@example.com",
+        "a.pdf",
+        "p1",
+        "nextPageToken",
+        SECRET,
+        REFRESH,
+        ACCESS,
+    ):
+        assert forbidden not in serialized

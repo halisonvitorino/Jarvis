@@ -9,6 +9,7 @@ from typing import Any
 from jarvis.core.config import load_settings
 from jarvis.integrations.external_http import ExternalIntegrationError
 from jarvis.integrations.github_client import AssignedIssuesResult
+from jarvis.integrations.google_calendar import CalendarEventsResult
 from jarvis.ui.api import create_app
 
 LOOPBACK = ("127.0.0.1", 50000)
@@ -82,20 +83,32 @@ class FakeCalendarRoute:
         configured: bool = True,
         events: list[dict[str, Any]] | None = None,
         error: Exception | None = None,
+        truncated: bool = False,
     ) -> None:
         self.configured = configured
         self.events = events or []
         self.error = error
+        self.truncated = truncated
         self.calls: list[tuple] = []
 
     def status(self) -> dict[str, bool]:
         return {"enabled": True, "configured": self.configured}
 
     def list_upcoming_events(self, days: int = 7):
-        self.calls.append(("events", days))
+        self.calls.append(("upcoming", days))
         if self.error is not None:
             raise self.error
-        return list(self.events)
+        return CalendarEventsResult(
+            items=list(self.events), truncated=self.truncated
+        )
+
+    def list_today_events(self):
+        self.calls.append(("today",))
+        if self.error is not None:
+            raise self.error
+        return CalendarEventsResult(
+            items=list(self.events), truncated=self.truncated
+        )
 
 
 def test_status_com_flags_desligadas_e_limites(tmp_path: Path) -> None:
@@ -303,6 +316,7 @@ def test_sucesso_de_eventos(tmp_path: Path) -> None:
 
     assert resposta.status_code == 200
     assert resposta.json()["items"][0]["title"] == "Reuniao"
+    assert resposta.json()["truncated"] is False
     assert set(resposta.json()["items"][0]) == {
         "title",
         "start",
@@ -311,7 +325,53 @@ def test_sucesso_de_eventos(tmp_path: Path) -> None:
         "link",
         "all_day",
     }
-    assert calendar.calls == [("events", 3)]
+    assert calendar.calls == [("upcoming", 3)]
+
+
+def test_rota_de_eventos_scope_e_truncamento(tmp_path: Path) -> None:
+    calendar = FakeCalendarRoute(
+        events=[
+            {
+                "title": "Reuniao",
+                "start": "2026-12-30T15:00:00-03:00",
+                "end": "2026-12-30T16:00:00-03:00",
+                "location": "Sala 1",
+                "link": "https://www.google.com/calendar/event?eid=abc",
+                "all_day": False,
+            }
+        ],
+        truncated=True,
+    )
+    manager = SimpleNamespace(github_client=FakeGitHubRoute(), google_calendar_client=calendar)
+    client = _client(tmp_path, manager=manager)
+
+    padrao = client.get("/api/integrations/calendar/events")
+    hoje = client.get("/api/integrations/calendar/events?scope=today")
+    upcoming = client.get("/api/integrations/calendar/events?scope=upcoming&days=2")
+    days = client.get("/api/integrations/calendar/events?days=4")
+
+    assert padrao.status_code == 200
+    assert padrao.json()["truncated"] is True
+    assert padrao.json()["items"][0]["title"] == "Reuniao"
+    assert hoje.status_code == 200
+    assert hoje.json()["truncated"] is True
+    assert upcoming.status_code == 200
+    assert days.status_code == 200
+    assert calendar.calls == [
+        ("upcoming", 7),
+        ("today",),
+        ("upcoming", 2),
+        ("upcoming", 4),
+    ]
+
+
+    for rota in (
+        "/api/integrations/calendar/events?scope=invalido",
+        "/api/integrations/calendar/events?scope=today&days=2",
+    ):
+        resposta = client.get(rota)
+        assert resposta.status_code == 422, rota
+        assert resposta.json()["error"] == "invalid_request"
 
 
 def test_falha_do_provedor_vira_503_sem_detalhe(tmp_path: Path) -> None:

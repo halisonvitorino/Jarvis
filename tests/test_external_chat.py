@@ -15,6 +15,7 @@ from jarvis.core.config import load_settings
 from jarvis.integrations.external_context import detect_external_request
 from jarvis.integrations.external_http import ExternalIntegrationError
 from jarvis.integrations.github_client import AssignedIssuesResult
+from jarvis.integrations.google_calendar import CalendarEventsResult
 
 
 class _Memory:
@@ -74,20 +75,32 @@ class FakeCalendar:
         configured: bool = True,
         events: list[dict[str, Any]] | None = None,
         error: Exception | None = None,
+        truncated: bool = False,
     ) -> None:
         self.configured = configured
         self.events = events or []
         self.error = error
+        self.truncated = truncated
         self.calls: list[tuple] = []
 
     def status(self) -> dict[str, bool]:
         return {"enabled": True, "configured": self.configured}
 
     def list_upcoming_events(self, days: int = 7):
-        self.calls.append(("events", days))
+        self.calls.append(("upcoming", days))
         if self.error is not None:
             raise self.error
-        return list(self.events)
+        return CalendarEventsResult(
+            items=list(self.events), truncated=self.truncated
+        )
+
+    def list_today_events(self):
+        self.calls.append(("today",))
+        if self.error is not None:
+            raise self.error
+        return CalendarEventsResult(
+            items=list(self.events), truncated=self.truncated
+        )
 
 
 def _manager(
@@ -163,14 +176,18 @@ def test_pedidos_externos_reconhecidos(message: str, provider, kind) -> None:
         assert request.kind == kind
 
 
-def test_pedido_de_pulls_extrai_owner_e_repo_e_agenda_de_hoje_usa_um_dia() -> None:
+def test_pedido_de_pulls_extrai_owner_e_repo_e_agenda_separa_hoje_de_proximos() -> None:
     pulls = detect_external_request("pull requests abertas em Acme/app-1 no github")
     agenda = detect_external_request("agenda de hoje")
 
     assert pulls is not None and (pulls.owner, pulls.repo) == ("Acme", "app-1")
-    assert agenda is not None and agenda.days == 1
-    assert detect_external_request("minha agenda") is not None
-    assert detect_external_request("minha agenda").days == 7
+    assert agenda is not None and agenda.scope == "today"
+    assert agenda.days == 7
+    minha = detect_external_request("minha agenda")
+    assert minha is not None and minha.scope == "upcoming" and minha.days == 7
+    proximos = detect_external_request("próximos compromissos")
+    assert proximos is not None and proximos.scope == "upcoming"
+    assert proximos.days == 7
 
 
 def test_flag_desligada_responde_fixo_sem_chamar_modelo(
@@ -379,7 +396,36 @@ def test_bloco_de_eventos_entra_no_prompt(tmp_path: Path, monkeypatch) -> None:
     assert "1. Reuniao de equipe" in prompt
     assert "início: 2026-12-30T15:00:00-03:00" in prompt
     assert "dia inteiro: não" in prompt
-    assert calendar.calls == [("events", 1)]
+    assert calendar.calls == [("today",)]
+    assert "limite exibido" not in prompt
+
+
+def test_bloco_de_eventos_truncado_avisa_no_prompt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calendar = FakeCalendar(
+        events=[
+            {
+                "title": "Reuniao de equipe",
+                "start": "2026-12-30T15:00:00-03:00",
+                "end": "2026-12-30T16:00:00-03:00",
+                "location": "Sala 1",
+                "link": "https://www.google.com/calendar/event?eid=abc",
+                "all_day": False,
+            }
+        ],
+        truncated=True,
+    )
+    manager = _manager(
+        tmp_path, calendar_enabled=True, calendar_client=calendar
+    )
+    captured = _capture_prompt(monkeypatch)
+    session = manager.create_session("agenda truncada")
+
+    manager.chat(session.id, "minha agenda")
+
+    assert "limite exibido" in captured["system_prompt"]
+    assert calendar.calls == [("upcoming", 7)]
 
 
 def test_bloco_respeita_teto_de_caracteres(tmp_path: Path, monkeypatch) -> None:

@@ -485,16 +485,23 @@ def build_http_router(
             return _integration_error(exc)
 
     @router.get("/api/integrations/calendar/events")
-    def calendar_events(days: str | None = None) -> Any:
-        """Lista os próximos eventos da agenda (somente leitura)."""
+    def calendar_events(days: str | None = None, scope: str | None = None) -> Any:
+        """Lista eventos da agenda (somente leitura)."""
         try:
-            parsed_days = _parse_int_param(days, "days")
-            items = (
-                calendar_client.list_upcoming_events()
-                if parsed_days is None
-                else calendar_client.list_upcoming_events(parsed_days)
-            )
-            return {"items": items}
+            if scope is not None and scope not in ("today", "upcoming"):
+                raise ValueError("scope deve ser 'today' ou 'upcoming'.")
+            if scope == "today" and days is not None:
+                raise ValueError("scope=today não aceita days.")
+            if scope == "today":
+                result = calendar_client.list_today_events()
+            else:
+                parsed_days = _parse_int_param(days, "days")
+                result = (
+                    calendar_client.list_upcoming_events()
+                    if parsed_days is None
+                    else calendar_client.list_upcoming_events(parsed_days)
+                )
+            return {"items": result.items, "truncated": result.truncated}
         except ValueError as exc:
             return _integration_error(ExternalIntegrationError("invalid_request", str(exc)))
         except ExternalIntegrationError as exc:

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, time as datetime_time, timedelta
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
 
@@ -26,6 +27,14 @@ ACCESS_TOKEN_MARGIN_SECONDS = 60.0
 _CALENDAR_ID_RE = re.compile(
     r"^(?:primary|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarEventsResult:
+    """Resultado da listagem de eventos, com sinal de truncamento."""
+
+    items: list[dict[str, Any]]
+    truncated: bool = False
 
 
 def _text(value: object) -> str:
@@ -83,8 +92,8 @@ class GoogleCalendarClient:
         """Estado sem expor client secret ou refresh token."""
         return {"enabled": self.enabled, "configured": self.configured}
 
-    def list_upcoming_events(self, days: int = 7) -> list[dict[str, Any]]:
-        """Lista eventos entre agora e ``days`` dias à frente."""
+    def list_upcoming_events(self, days: int = 7) -> CalendarEventsResult:
+        """Lista eventos entre agora e ``days`` dias à frente (janela móvel)."""
         self._ensure_ready()
         if (
             isinstance(days, bool)
@@ -95,21 +104,44 @@ class GoogleCalendarClient:
             raise ExternalIntegrationError(
                 "invalid_request", "days deve estar entre 1 e 30.", provider=PROVIDER
             )
+        self._validate_calendar_id()
+        current = self._local_now()
+        return self._list_events(current, current + timedelta(days=days))
+
+    def list_today_events(self) -> CalendarEventsResult:
+        """Lista eventos do restante do dia civil local, até a próxima meia-noite."""
+        self._ensure_ready()
+        self._validate_calendar_id()
+        current = self._local_now()
+        next_midnight = datetime.combine(
+            current.date() + timedelta(days=1), datetime_time.min, tzinfo=current.tzinfo
+        )
+        return self._list_events(current, next_midnight)
+
+    def _local_now(self) -> datetime:
+        current = self._now()
+        if current.tzinfo is None:
+            current = current.astimezone()
+        return current
+
+    def _validate_calendar_id(self) -> None:
         if not _CALENDAR_ID_RE.match(self._calendar_id):
             raise ExternalIntegrationError(
                 "invalid_request", "calendar_id inválido.", provider=PROVIDER
             )
+
+    def _list_events(
+        self, time_min: datetime, time_max: datetime
+    ) -> CalendarEventsResult:
+        """Consulta eventos na janela dada e sinaliza truncamento."""
         token = self._access()
-        current = self._now()
-        if current.tzinfo is None:
-            current = current.astimezone()
-        start = current.isoformat(timespec="seconds")
-        end = (current + timedelta(days=days)).isoformat(timespec="seconds")
+        start = time_min.isoformat(timespec="seconds")
+        end = time_max.isoformat(timespec="seconds")
         params = urlencode(
             {
                 "singleEvents": "true",
                 "orderBy": "startTime",
-                "maxResults": self._max_items,
+                "maxResults": self._max_items + 1,
                 "timeMin": start,
                 "timeMax": end,
             }
@@ -140,9 +172,13 @@ class GoogleCalendarClient:
                 "invalid_response", "Resposta inválida do Google Calendar.", provider=PROVIDER
             )
         items: list[dict[str, Any]] = []
+        truncated = bool(str(payload.get("nextPageToken") or "").strip())
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
+            if len(items) >= self._max_items:
+                truncated = True
+                break
             start_raw = entry.get("start")
             end_raw = entry.get("end")
             start_data = start_raw if isinstance(start_raw, dict) else {}
@@ -158,9 +194,7 @@ class GoogleCalendarClient:
                     "all_day": all_day,
                 }
             )
-            if len(items) >= self._max_items:
-                break
-        return items
+        return CalendarEventsResult(items=items, truncated=truncated)
 
     def _ensure_ready(self) -> None:
         if not self.enabled:

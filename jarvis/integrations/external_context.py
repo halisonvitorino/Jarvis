@@ -32,6 +32,7 @@ class ExternalRequest:
     owner: str = ""
     repo: str = ""
     days: int = 7
+    scope: str = "upcoming"
 
 
 def _normalize(text: str) -> str:
@@ -65,8 +66,10 @@ def detect_external_request(message: str) -> ExternalRequest | None:
             "o que tenho no calendario",
         )
     ):
-        days = 1 if "hoje" in normalized else 7
-        return ExternalRequest(provider="google_calendar", kind="events", days=days)
+        scope = "today" if "hoje" in normalized else "upcoming"
+        return ExternalRequest(
+            provider="google_calendar", kind="events", days=7, scope=scope
+        )
     return None
 
 
@@ -168,7 +171,11 @@ def format_github_pulls(
 
 
 def format_calendar_events(
-    items: Iterable[dict[str, Any]], consulted_at: str, max_chars: int
+    items: Iterable[dict[str, Any]],
+    consulted_at: str,
+    max_chars: int,
+    *,
+    truncated: bool = False,
 ) -> str:
     """Bloco de eventos da agenda, limitado a ``max_chars`` caracteres."""
     lines: list[str] = []
@@ -191,4 +198,9 @@ def format_calendar_events(
         if link:
             parts.append(link)
         lines.append(" — ".join(parts))
-    return _block(_github_header(consulted_at, "google_calendar"), lines, max_chars)
+    header = _github_header(consulted_at, "google_calendar")
+    if truncated:
+        header.append(
+            "Aviso: há mais eventos nesta janela do que o limite exibido."
+        )
+    return _block(header, lines, max_chars)

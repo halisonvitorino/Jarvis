@@ -880,8 +880,16 @@ class ConversationManager:
                     )
                 items = client.list_open_pull_requests(request.owner, request.repo)
                 return format_github_pulls(items, consulted_at, max_chars)
-            items = client.list_upcoming_events(request.days)
-            return format_calendar_events(items, consulted_at, max_chars)
+            if request.scope == "today":
+                result = client.list_today_events()
+            else:
+                result = client.list_upcoming_events(request.days)
+            return format_calendar_events(
+                result.items,
+                consulted_at,
+                max_chars,
+                truncated=result.truncated,
+            )
         except Exception as exc:  # noqa: BLE001 - integração é opcional
             error_type = (
                 exc.code if isinstance(exc, ExternalIntegrationError) else type(exc).__name__

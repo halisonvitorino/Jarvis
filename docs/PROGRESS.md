@@ -5,6 +5,67 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-03 - Calendar: dia civil local e truncamento (01/01/2027)
+
+Corrige a semântica da agenda do Google Calendar: “agenda de hoje” cobre o
+restante do dia civil local, e o resultado sinaliza truncamento na rota e no
+chat.
+
+## O que foi entregue
+
+- **Cliente Calendar** — `CalendarEventsResult(items, truncated)` (dataclass
+  congelada) em `jarvis/integrations/google_calendar.py`.
+  `list_upcoming_events(days)` continua janela móvel de agora até
+  agora + `days` dias (1 a 30) e passa a devolver o resultado tipado.
+  Novo `list_today_events()`: `timeMin` é agora e `timeMax` é a próxima
+  meia-noite na data civil local (`datetime.combine(current.date() + 1 dia,
+  time.min, tzinfo=current.tzinfo)`), não `agora + 24h`. Consulta comum em
+  `_list_events(time_min, time_max)`.
+- **Truncamento** — a consulta pede `maxResults = limite + 1`, converte no
+  máximo `JARVIS_EXTERNAL_MAX_ITEMS` eventos válidos (ignora entradas que não
+  sejam `dict`) e marca `truncated=true` quando há evento válido além do
+  limite ou quando a resposta traz `nextPageToken` não vazio. O token não é
+  seguido nem exposto.
+- **Chat** — `ExternalRequest` ganhou `scope` (`today`/`upcoming`, padrão
+  `upcoming`). “agenda de hoje” gera `scope=today`; “minha agenda” e “próximos
+  compromissos” continuam `scope=upcoming, days=7`. `ConversationManager`
+  chama `list_today_events()` ou `list_upcoming_events(days)`.
+  `format_calendar_events(..., truncated=False)` adiciona aviso curto quando
+  truncado, sem inventar total.
+- **Rota** — `GET /api/integrations/calendar/events` devolve
+  `{items, truncated}`; aceita `?days=` (1 a 30), `?scope=today` e
+  `?scope=upcoming`. `scope` inválido e `scope=today` com `days` devolvem
+  `422`/`invalid_request`.
+- **Testes** — `tests/test_google_calendar.py`, `tests/test_external_chat.py` e
+  `tests/test_integrations_routes.py` cobrem hoje à tarde, hoje perto da
+  meia-noite, transição de fuso (data civil, não +24h), próximos dias
+  inalterados, detecção no chat, truncamento por item extra, limite exato,
+  `nextPageToken` sem exposição, entrada não `dict`, rota com `scope`/`days`
+  e campos fechados/segredos.
+- **Documentação** — `docs/contrato-http.md` e `docs/PHASE_7_PLAN.md`.
+
+## Revisões
+
+- **QA Test Engineer** — conferiu janelas de meia-noite/fuso, truncamento por
+  item extra e por `nextPageToken`, rota/chat e evidências dos comandos abaixo.
+  Sem achado bloqueante.
+- **Code Reviewer** — revisou diff, contrato, chamadores e fakes; sem achado
+  bloqueante.
+- **Security Reviewer** — revisou allowlist de hosts (inalterada), tokens,
+  campos fechados, `nextPageToken` e conteúdo externo no prompt; sem achado
+  bloqueante.
+
+## Validação
+
+- Testes focados (`pytest tests/test_google_calendar.py tests/test_external_chat.py tests/test_integrations_routes.py -q`): **67 passed**, exit 0 (4,27 s), em 01/01/2027.
+- `pytest tests/test_external_http.py -q`: **23 passed**, exit 0 (0,11 s), em 01/01/2027.
+- Suíte completa (`pytest -q`): **692 passed**, exit 0 (66,81 s), em 01/01/2027.
+- `git diff --check`: sem erros, exit 0.
+- **Validação manual**: não executada nesta tarefa. TC-01–TC-10 continuam
+  pendentes (F71-10).
+
+---
+
 # F71-02 - Paginação das issues atribuídas do GitHub (01/01/2027)
 
 Corrige `GitHubClient.list_assigned_issues()` para que pull requests misturadas
