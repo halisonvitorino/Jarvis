@@ -5,6 +5,69 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-07 - Revalidar redirects de download (01/01/2027)
+
+Fecha o achado A3 da auditoria da Fase 5 para o download da automação. A4
+(fechar PID sem vínculo com allowlist) continua aberto (F71-08/F71-09).
+
+## O que foi entregue
+
+- **Sem redirect automático** — `download_file` usa um `HTTPRedirectHandler`
+  local (`_NoRedirect`, `redirect_request` devolve `None`) como opener
+  padrão; redirecionamentos aparecem como status `301/302/303/307/308`.
+- **Loop manual validado por salto** — constante
+  `MAX_DOWNLOAD_REDIRECTS = 5`. Antes da primeira requisição e de cada
+  salto a URL passa por `validate_url` (só `http`/`https`, com host e sem
+  credencial) e `ensure_public_host` (resolver injetável nos testes, padrão
+  `host_addresses`). `Location` ausente/vazio é erro; relativo é resolvido
+  com `urljoin`; downgrade `https -> http` é recusado; `http -> https` e
+  mesmo esquema para host público são aceitos. O sexto salto não é seguido.
+- **Resposta final e escrita** — só grava depois de resposta final
+  não-redirect com status `200`–`299`. `Content-Length` presente é validado
+  (inválido/negativo/maior que o limite recusa antes de gravar); ausente
+  continua aceito com limite durante a leitura em chunks. Qualquer falha
+  remove o parcial; falha antes da resposta final não cria arquivo.
+- **Retorno e log** — `url` retornada e logada é a URL final efetivamente
+  baixada; `action`, `path` e `bytes` mantidos. Log não inclui header,
+  cookie ou credencial.
+- **Testes** — `tests/test_automation_browser.py` cobre download direto,
+  redirect público absoluto/relativo, redirect como `HTTPError`, local,
+  privado (`10`, `172.16`, `192.168`, link-local), host que resolve para
+  privado, esquema proibido, credencial, downgrade, sem `Location`, salto
+  demais, status final `404`/`500`, `Content-Length` acima/inválido, corpo
+  acima do limite, destino existente, URL inicial local e automação
+  desligada, contando chamadas do opener nas recusas.
+
+## Limitação conhecida
+
+A validação de DNS ocorre antes da conexão feita pelo urllib, então existe
+janela teórica de DNS rebinding/TOCTOU entre resolver e conectar — a mesma
+limitação do `page_reader`. F71-07 fecha o redirect sem revalidação; não há
+pinagem de IP e o SSRF não está "totalmente resolvido".
+
+## Validação
+
+- Focados (`tests/test_automation_browser.py`, `tests/test_web_page_reader.py`,
+  `tests/test_automation_routes.py`): `88 passed`. Não existe
+  `tests/test_net_safety.py`; a regressão de net safety é coberta via
+  `test_automation_browser.py` e `test_web_page_reader.py`.
+- Suíte completa (`python -m pytest -q`): `807 passed`.
+- `git diff --check`: sem erros.
+
+## Revisões
+
+- **QA Test Engineer** — matriz direto/redirect público/relativo/local/
+  privado/esquema/downgrade/limite/erro executada nos testes focados; sem
+  achado bloqueante.
+- **Code Reviewer** — loop, fechamento de respostas/`HTTPError`, contrato do
+  opener injetável (`Request` + `timeout`) e retorno com URL final; sem
+  achado bloqueante.
+- **Security Reviewer** — tentativa de bypass por `Location` relativo,
+  credencial, esquema alternativo, downgrade, cadeia longa, host que resolve
+  para privado e `Content-Length` mentiroso; sem achado bloqueante.
+
+---
+
 # F71-06 - Abrir programa sem argumentos livres (01/01/2027)
 
 Fecha o achado A2 da auditoria da Fase 5 para abertura de programas.

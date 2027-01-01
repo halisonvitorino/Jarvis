@@ -102,6 +102,14 @@ recusados com `422 program_not_allowed`. Entradas inválidas da allowlist são
 ignoradas e não autorizam nada. No Windows a busca no `PATH` considera só
 `.exe` e `.com`; `.bat`/`.cmd` não são encontrados nem lançados.
 
+Download (`POST /api/automation/browser` com `action="download"`, F71-07)
+não segue redirect automaticamente: cada salto é resolvido, validado e
+conferido como host público antes da próxima requisição, com no máximo 5
+redirects. Redirect para host local/privado, esquema fora de `http`/`https`,
+URL com credencial, `Location` ausente ou downgrade `https -> http` devolve
+`422 invalid_request` sem gravar arquivo. O retorno mantém `action`, `path`,
+`bytes` e `url`, onde `url` é a URL final efetivamente baixada.
+
 ### Integrações externas (Fase 7)
 
 As integrações são somente leitura e desligadas por padrão
