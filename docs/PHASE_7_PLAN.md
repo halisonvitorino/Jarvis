@@ -122,8 +122,14 @@ Como obter as credenciais (fora do app, documentado no README):
   `Authorization: Bearer <token>` e os cabeçalhos `Accept` e
   `X-GitHub-Api-Version` fixos.
 - `list_assigned_issues(limit)` chama `GET /issues?filter=assigned&state=open`
-  com `per_page` até `JARVIS_EXTERNAL_MAX_ITEMS`. Devolve só: número, título,
-  repositório (`owner/name`), URL, estado e data de atualização.
+  com `per_page` até `JARVIS_EXTERNAL_MAX_ITEMS` e `page` de 1 até no máximo 10
+  (`_MAX_ASSIGNED_ISSUE_PAGES`), montando a página localmente no mesmo host e
+  caminho permitidos. Pull requests são descartadas em cada página. Para ao
+  completar o limite, numa página vazia/curta ou em 10 páginas. Devolve
+  `AssignedIssuesResult(items, truncated)`: só número, título, repositório
+  (`owner/name`), URL, estado e data de atualização, e `truncated=true` quando o
+  teto de páginas é atingido sem completar o limite. Erro em página posterior
+  aborta a consulta sem resultado parcial.
 - `list_open_pull_requests(owner, repo, limit)` chama
   `GET /repos/{owner}/{repo}/pulls?state=open`. `owner` e `repo` são validados
   por `^[A-Za-z0-9_.-]+$` antes de montar a URL; valor inválido gera erro de
@@ -174,7 +180,7 @@ Como obter as credenciais (fora do app, documentado no README):
 | Método | Rota | Resposta |
 | --- | --- | --- |
 | GET | `/api/integrations/status` | `{github: {enabled, configured}, google_calendar: {enabled, configured}, limits: {timeout_seconds, max_items, max_output_chars}}` |
-| GET | `/api/integrations/github/issues` | `{items: [{number, title, repository, url, state, updated_at}]}`; aceita `?limit=` até o teto |
+| GET | `/api/integrations/github/issues` | `{items: [{number, title, repository, url, state, updated_at}], truncated}`; aceita `?limit=` até o teto; `truncated=true` quando a paginação atinge 10 páginas sem completar o limite |
 | GET | `/api/integrations/github/repos/{owner}/{repo}/pulls` | `{items: [{number, title, url, state, updated_at}]}`; aceita `?limit=` |
 | GET | `/api/integrations/calendar/events` | `{items: [{title, start, end, location, link, all_day}]}`; aceita `?days=` (1 a 30) |
 

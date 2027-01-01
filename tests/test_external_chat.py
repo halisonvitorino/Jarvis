@@ -14,6 +14,7 @@ from jarvis.brain.session_manager import SessionManager
 from jarvis.core.config import load_settings
 from jarvis.integrations.external_context import detect_external_request
 from jarvis.integrations.external_http import ExternalIntegrationError
+from jarvis.integrations.github_client import AssignedIssuesResult
 
 
 class _Memory:
@@ -41,11 +42,13 @@ class FakeGitHub:
         issues: list[dict[str, Any]] | None = None,
         pulls: list[dict[str, Any]] | None = None,
         error: Exception | None = None,
+        truncated: bool = False,
     ) -> None:
         self.configured = configured
         self.issues = issues or []
         self.pulls = pulls or []
         self.error = error
+        self.truncated = truncated
         self.calls: list[tuple] = []
 
     def status(self) -> dict[str, bool]:
@@ -55,7 +58,7 @@ class FakeGitHub:
         self.calls.append(("issues", limit))
         if self.error is not None:
             raise self.error
-        return list(self.issues)
+        return AssignedIssuesResult(items=list(self.issues), truncated=self.truncated)
 
     def list_open_pull_requests(self, owner, repo, limit=None):
         self.calls.append(("pulls", owner, repo, limit))
@@ -276,6 +279,54 @@ def test_bloco_de_issues_entra_no_prompt(tmp_path: Path, monkeypatch) -> None:
     assert "Não invente itens." in prompt
     assert token not in prompt
     assert github.calls == [("issues", None)]
+
+
+def test_bloco_de_issues_truncado_avisa_no_prompt(tmp_path: Path, monkeypatch) -> None:
+    github = FakeGitHub(
+        issues=[
+            {
+                "number": 42,
+                "title": "Corrigir login",
+                "repository": "acme/app",
+                "url": "https://github.com/acme/app/issues/42",
+                "state": "open",
+                "updated_at": "2026-12-29T10:00:00Z",
+            }
+        ],
+        truncated=True,
+    )
+    manager = _manager(tmp_path, github_enabled=True, github_client=github)
+    captured = _capture_prompt(monkeypatch)
+    session = manager.create_session("issues truncadas")
+
+    manager.chat(session.id, "minhas issues no github")
+
+    assert "limite de páginas" in captured["system_prompt"]
+    assert "pode haver mais issues" in captured["system_prompt"]
+
+
+def test_bloco_de_issues_sem_truncamento_nao_avisa(tmp_path: Path, monkeypatch) -> None:
+    github = FakeGitHub(
+        issues=[
+            {
+                "number": 42,
+                "title": "Corrigir login",
+                "repository": "acme/app",
+                "url": "https://github.com/acme/app/issues/42",
+                "state": "open",
+                "updated_at": "2026-12-29T10:00:00Z",
+            }
+        ],
+        truncated=False,
+    )
+    manager = _manager(tmp_path, github_enabled=True, github_client=github)
+    captured = _capture_prompt(monkeypatch)
+    session = manager.create_session("issues completas")
+
+    manager.chat(session.id, "minhas issues no github")
+
+    assert "limite de páginas" not in captured["system_prompt"]
+    assert "pode haver mais issues" not in captured["system_prompt"]
 
 
 def test_bloco_de_pulls_usa_owner_e_repo_do_pedido(tmp_path: Path, monkeypatch) -> None:

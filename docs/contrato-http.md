@@ -29,7 +29,7 @@ texto de exceção interna ou corpo de erro de provedor.
 | GET | `/api/voice/wake-word` | — | `{available, listening, phrase}` |
 | POST | `/api/voice/wake-word` | `{enabled}` | `{enabled}`; `503`/`wake_word_unavailable` só quando o detector não pôde ser criado |
 | GET | `/api/integrations/status` | — | `{github: {enabled, configured}, google_calendar: {enabled, configured}, limits: {timeout_seconds, max_items, max_output_chars}}` (Fase 7, sem segredo) |
-| GET | `/api/integrations/github/issues` | `?limit=` (até `JARVIS_EXTERNAL_MAX_ITEMS`) | `{items: [{number, title, repository, url, state, updated_at}]}` |
+| GET | `/api/integrations/github/issues` | `?limit=` (até `JARVIS_EXTERNAL_MAX_ITEMS`) | `{items: [{number, title, repository, url, state, updated_at}], truncated}`; `truncated=true` quando a paginação atinge 10 páginas sem completar o limite |
 | GET | `/api/integrations/github/repos/{owner}/{repo}/pulls` | `?limit=` | `{items: [{number, title, url, state, updated_at}]}` |
 | GET | `/api/integrations/calendar/events` | `?days=` (1 a 30, padrão 7) | `{items: [{title, start, end, location, link, all_day}]}` |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
@@ -51,7 +51,19 @@ limite de corpo já existentes.
 | `429` | `integration_rate_limited` | Provedor limitou as requisições |
 
 Nenhuma resposta, rota ou log expõe token, client secret, refresh token ou
-cabeçalho `Authorization`. O detector de Wake Word é criado sempre que a voz está disponível. Ele inicia
+cabeçalho `Authorization`.
+
+### Issues atribuídas do GitHub (F71-02)
+
+`GET /api/integrations/github/issues` pagina `GET /issues` com
+`filter=assigned`, `state=open`, `per_page=limit` e `page=1..10`. Pull requests
+vindas na resposta são descartadas. A paginação para ao completar o limite,
+numa página vazia/curta ou após 10 páginas. `truncated=true` significa que o
+limite de páginas foi atingido e pode haver mais issues; nenhum total é
+inventado. A resposta mantém os campos fechados
+`number`, `title`, `repository`, `url`, `state`, `updated_at`. No chat, o bloco
+inclui aviso curto quando `truncated=true`. Erro em qualquer página falha a
+consulta inteira, sem resultado parcial. O detector de Wake Word é criado sempre que a voz está disponível. Ele inicia
 parado e o `POST /api/voice/wake-word` liga e desliga a escuta; o `GET` devolve
 `available: true` mesmo com a escuta desligada. `JARVIS_WAKE_WORD_ENABLED=true`
 só faz a escuta começar ligada. O `503` ocorre quando o detector não pôde ser

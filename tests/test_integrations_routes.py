@@ -8,6 +8,7 @@ from typing import Any
 
 from jarvis.core.config import load_settings
 from jarvis.integrations.external_http import ExternalIntegrationError
+from jarvis.integrations.github_client import AssignedIssuesResult
 from jarvis.ui.api import create_app
 
 LOOPBACK = ("127.0.0.1", 50000)
@@ -49,11 +50,13 @@ class FakeGitHubRoute:
         issues: list[dict[str, Any]] | None = None,
         pulls: list[dict[str, Any]] | None = None,
         error: Exception | None = None,
+        truncated: bool = False,
     ) -> None:
         self.configured = configured
         self.issues = issues or []
         self.pulls = pulls or []
         self.error = error
+        self.truncated = truncated
         self.calls: list[tuple] = []
 
     def status(self) -> dict[str, bool]:
@@ -63,7 +66,7 @@ class FakeGitHubRoute:
         self.calls.append(("issues", limit))
         if self.error is not None:
             raise self.error
-        return list(self.issues)
+        return AssignedIssuesResult(items=list(self.issues), truncated=self.truncated)
 
     def list_open_pull_requests(self, owner, repo, limit=None):
         self.calls.append(("pulls", owner, repo, limit))
@@ -235,6 +238,7 @@ def test_sucesso_de_issues_e_pulls(tmp_path: Path) -> None:
     pulls = client.get("/api/integrations/github/repos/acme/app/pulls")
 
     assert issues.status_code == 200
+    assert issues.json()["truncated"] is False
     assert issues.json()["items"][0]["number"] == 1
     assert set(issues.json()["items"][0]) == {
         "number",
@@ -253,6 +257,30 @@ def test_sucesso_de_issues_e_pulls(tmp_path: Path) -> None:
         "updated_at",
     }
     assert github.calls == [("issues", 2), ("pulls", "acme", "app", None)]
+
+
+def test_rota_de_issues_propaga_truncamento(tmp_path: Path) -> None:
+    github = FakeGitHubRoute(
+        issues=[
+            {
+                "number": 1,
+                "title": "Corrigir login",
+                "repository": "acme/app",
+                "url": "https://github.com/acme/app/issues/1",
+                "state": "open",
+                "updated_at": "2026-12-29T10:00:00Z",
+            }
+        ],
+        truncated=True,
+    )
+    manager = SimpleNamespace(github_client=github, google_calendar_client=FakeCalendarRoute())
+    client = _client(tmp_path, manager=manager)
+
+    resposta = client.get("/api/integrations/github/issues")
+
+    assert resposta.status_code == 200
+    assert resposta.json()["truncated"] is True
+    assert resposta.json()["items"][0]["number"] == 1
 
 
 def test_sucesso_de_eventos(tmp_path: Path) -> None:

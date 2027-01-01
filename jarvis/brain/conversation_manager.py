@@ -871,8 +871,13 @@ class ConversationManager:
         try:
             if request.provider == "github":
                 if request.kind == "issues":
-                    items = client.list_assigned_issues()
-                    return format_github_issues(items, consulted_at, max_chars)
+                    result = client.list_assigned_issues()
+                    return format_github_issues(
+                        result.items,
+                        consulted_at,
+                        max_chars,
+                        truncated=result.truncated,
+                    )
                 items = client.list_open_pull_requests(request.owner, request.repo)
                 return format_github_pulls(items, consulted_at, max_chars)
             items = client.list_upcoming_events(request.days)

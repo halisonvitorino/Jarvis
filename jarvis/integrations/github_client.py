@@ -8,6 +8,7 @@ campos: nenhum token aparece em retorno, rota ou log.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -19,6 +20,15 @@ ALLOWED_HOSTS = frozenset({"api.github.com"})
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _ACCEPT = "application/vnd.github+json"
 _API_VERSION = "2022-11-28"
+_MAX_ASSIGNED_ISSUE_PAGES = 10
+
+
+@dataclass(frozen=True, slots=True)
+class AssignedIssuesResult:
+    """Resultado da listagem de issues atribuídas, com sinal de truncamento."""
+
+    items: list[dict[str, Any]]
+    truncated: bool = False
 
 
 def _text(value: object) -> str:
@@ -75,34 +85,52 @@ class GitHubClient:
         """Estado sem expor o token."""
         return {"enabled": self.enabled, "configured": self.configured}
 
-    def list_assigned_issues(self, limit: int | None = None) -> list[dict[str, Any]]:
-        """Lista issues abertas atribuídas ao usuário."""
+    def list_assigned_issues(self, limit: int | None = None) -> AssignedIssuesResult:
+        """Lista issues abertas atribuídas ao usuário, paginando até o limite.
+
+        Pull requests misturadas nas páginas são descartadas. A paginação para
+        ao completar o limite, numa página vazia/curta ou no teto de páginas.
+        """
         self._ensure_ready()
         count = self._validate_limit(limit)
-        payload = self._get(
-            "/issues", {"filter": "assigned", "state": "open", "per_page": count}
-        )
-        if not isinstance(payload, list):
-            raise ExternalIntegrationError(
-                "invalid_response", "Resposta inválida do GitHub.", provider=PROVIDER
-            )
         items: list[dict[str, Any]] = []
-        for entry in payload:
-            if not isinstance(entry, dict) or "pull_request" in entry:
-                continue
-            items.append(
+        truncated = False
+        for page in range(1, _MAX_ASSIGNED_ISSUE_PAGES + 1):
+            payload = self._get(
+                "/issues",
                 {
-                    "number": _number(entry.get("number")),
-                    "title": _text(entry.get("title")),
-                    "repository": _repository(entry),
-                    "url": _text(entry.get("html_url")),
-                    "state": _text(entry.get("state")),
-                    "updated_at": _text(entry.get("updated_at")),
-                }
+                    "filter": "assigned",
+                    "state": "open",
+                    "per_page": count,
+                    "page": page,
+                },
             )
+            if not isinstance(payload, list):
+                raise ExternalIntegrationError(
+                    "invalid_response", "Resposta inválida do GitHub.", provider=PROVIDER
+                )
+            for entry in payload:
+                if not isinstance(entry, dict) or "pull_request" in entry:
+                    continue
+                items.append(
+                    {
+                        "number": _number(entry.get("number")),
+                        "title": _text(entry.get("title")),
+                        "repository": _repository(entry),
+                        "url": _text(entry.get("html_url")),
+                        "state": _text(entry.get("state")),
+                        "updated_at": _text(entry.get("updated_at")),
+                    }
+                )
+                if len(items) >= count:
+                    break
             if len(items) >= count:
                 break
-        return items
+            if len(payload) < count:
+                break
+            if page == _MAX_ASSIGNED_ISSUE_PAGES:
+                truncated = True
+        return AssignedIssuesResult(items=items, truncated=truncated)
 
     def list_open_pull_requests(
         self, owner: str, repo: str, limit: int | None = None

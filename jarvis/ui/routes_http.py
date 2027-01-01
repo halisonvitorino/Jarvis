@@ -464,7 +464,8 @@ def build_http_router(
         """Lista issues atribuídas ao usuário (somente leitura)."""
         try:
             parsed_limit = _parse_int_param(limit, "limit")
-            return {"items": github_client.list_assigned_issues(parsed_limit)}
+            result = github_client.list_assigned_issues(parsed_limit)
+            return {"items": result.items, "truncated": result.truncated}
         except ValueError as exc:
             return _integration_error(ExternalIntegrationError("invalid_request", str(exc)))
         except ExternalIntegrationError as exc:

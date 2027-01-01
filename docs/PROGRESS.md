@@ -5,6 +5,48 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-02 - Paginação das issues atribuídas do GitHub (01/01/2027)
+
+Corrige `GitHubClient.list_assigned_issues()` para que pull requests misturadas
+na resposta de `GET /issues` não reduzam o número de issues devolvido quando
+ainda há issues nas páginas seguintes.
+
+## O que foi entregue
+
+- **Cliente GitHub** — `list_assigned_issues()` pagina `GET /issues` com
+  `filter=assigned`, `state=open`, `per_page=limit` e `page=1..10`
+  (`_MAX_ASSIGNED_ISSUE_PAGES = 10`), montando a página localmente no mesmo
+  host/caminho permitidos. Descarta entradas que não sejam `dict` ou com
+  `pull_request`. Para ao completar o limite, numa página vazia/curta ou após
+  10 páginas. Erro ou payload inválido em qualquer página aborta a operação
+  com o erro estável existente, sem resultado parcial. Continua somente
+  leitura, com campos fechados e sem expor o token.
+- **Resultado** — novo `AssignedIssuesResult(items, truncated)`
+  (`dataclass` congelada) no próprio cliente. `truncated=true` quando as 10
+  páginas são consumidas com a última cheia e o limite não foi completado.
+- **Rota HTTP** — `GET /api/integrations/github/issues` devolve
+  `{items, truncated}`. `list_open_pull_requests()` não mudou.
+- **Chat** — `format_github_issues()` aceita `truncated` e adiciona aviso curto
+  de que a busca atingiu o limite de páginas e pode haver mais issues, sem
+  inventar total.
+- **Testes** — `tests/test_github_client.py`, `tests/test_external_chat.py` e
+  `tests/test_integrations_routes.py` cobrem PRs na primeira página, página
+  mista, fim antes do limite, teto de 10 páginas, limite completado na última
+  página, erro/payload inválido em página posterior, campos fechados, token
+  ausente, rota com `truncated` e aviso no chat.
+- **Documentação** — `docs/contrato-http.md` e `docs/PHASE_7_PLAN.md`.
+
+## Validação
+
+- Testes focados (`pytest tests/test_github_client.py tests/test_external_chat.py tests/test_integrations_routes.py -q`): **65 passed**, exit 0 (8,20 s), em 01/01/2027.
+- `pytest tests/test_external_http.py -q`: **23 passed**, exit 0 (0,35 s), em 01/01/2027.
+- Suíte completa (`pytest -q`): **682 passed**, exit 0 (108,12 s), em 01/01/2027.
+- `git diff --check`: sem erros, exit 0.
+- **Validação manual**: não executada nesta tarefa. TC-01–TC-10 continuam
+  pendentes (F71-10).
+
+---
+
 # Fase 7.1 - Integrações externas: GitHub e Google Calendar (30/12/2026)
 
 Primeira rodada da PHASE 7 (External Integrations). Somente leitura e desligada

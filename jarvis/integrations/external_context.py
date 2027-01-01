@@ -135,7 +135,11 @@ def _format_github_item(index: int, item: dict[str, Any]) -> str:
 
 
 def format_github_issues(
-    items: Iterable[dict[str, Any]], consulted_at: str, max_chars: int
+    items: Iterable[dict[str, Any]],
+    consulted_at: str,
+    max_chars: int,
+    *,
+    truncated: bool = False,
 ) -> str:
     """Bloco de issues atribuídas, limitado a ``max_chars`` caracteres."""
     lines = [
@@ -143,7 +147,12 @@ def format_github_issues(
         for index, item in enumerate(list(items), start=1)
         if isinstance(item, dict)
     ]
-    return _block(_github_header(consulted_at, "github"), lines, max_chars)
+    header = _github_header(consulted_at, "github")
+    if truncated:
+        header.append(
+            "Aviso: a busca atingiu o limite de páginas e pode haver mais issues."
+        )
+    return _block(header, lines, max_chars)
 
 
 def format_github_pulls(
