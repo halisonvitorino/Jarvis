@@ -334,6 +334,13 @@ def build_automation_router(
         blocked = _call(policy.ensure_enabled)
         if blocked is not None:
             return blocked
+        # Pré-valida o alvo antes de emitir confirmação: PID inexistente,
+        # protegido ou fora da allowlist não recebe token.
+        prevalidated = _call(
+            lambda: processes.validate_close_target(payload.pid, policy)
+        )
+        if isinstance(prevalidated, JSONResponse):
+            return prevalidated
         if settings.automation_require_confirmation:
             gate = _confirmation_gate(confirmations, "processes.close", payload)
             if gate is not None:

@@ -116,16 +116,121 @@ def test_fecha_programa_apos_confirmacao(tmp_path: Path, monkeypatch) -> None:
         chat.processes,
         "close_program",
         lambda pid, policy, confirm=False: (
-            fechados.append((pid, confirm)) or {"pid": pid}
+            fechados.append((pid, confirm))
+            or {"action": "close", "pid": pid, "program": "notepad"}
         ),
     )
     commands = _commands(tmp_path)
 
     pedido = commands.handle("s1", "feche o notepad")
 
-    assert pedido is not None and "notepad" in pedido
-    assert commands.handle("s1", "sim") == "Feito: fechar o notepad."
+    assert pedido is not None
+    assert "notepad" in pedido and "9180" in pedido
+    assert "sim" in pedido
+    assert fechados == []
+    assert commands.handle("s1", "sim") == "Feito: fechar o notepad (PID 9180)."
     assert fechados == [(9180, True)]
+
+
+def test_chat_fecha_apelido_com_exato(tmp_path: Path, monkeypatch) -> None:
+    fechados: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [{"name": "Notepad.exe", "pid": 777}],
+    )
+    monkeypatch.setattr(
+        chat.processes,
+        "close_program",
+        lambda pid, policy, confirm=False: fechados.append((pid, confirm))
+        or {"action": "close", "pid": pid, "program": "notepad"},
+    )
+    commands = _commands(tmp_path)
+
+    pedido = commands.handle("s1", "feche bloco de notas")
+
+    assert pedido is not None and "notepad" in pedido and "777" in pedido
+    assert commands.handle("s1", "sim") == "Feito: fechar o notepad (PID 777)."
+    assert fechados == [(777, True)]
+
+
+def test_chat_substring_nao_fecha_outro_processo(
+    tmp_path: Path, monkeypatch
+) -> None:
+    fechados: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [{"name": "Notepad.exe", "pid": 9180}],
+    )
+    monkeypatch.setattr(
+        chat.processes,
+        "close_program",
+        lambda pid, policy, confirm=False: fechados.append((pid, confirm))
+        or {"pid": pid},
+    )
+    commands = _commands(tmp_path, programs=["notepad", "note"])
+
+    resposta = commands.handle("s1", "feche note")
+
+    assert resposta == "Não encontrei o processo 'note'."
+    assert commands.handle("s1", "sim") is None
+    assert fechados == []
+
+
+def test_chat_ambiguo_lista_pids_e_nao_cria_pendencia(
+    tmp_path: Path, monkeypatch
+) -> None:
+    fechados: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [
+            {"name": "Notepad.exe", "pid": 111},
+            {"name": "notepad.exe", "pid": 222},
+        ],
+    )
+    monkeypatch.setattr(
+        chat.processes,
+        "close_program",
+        lambda pid, policy, confirm=False: fechados.append((pid, confirm))
+        or {"pid": pid},
+    )
+    commands = _commands(tmp_path)
+
+    resposta = commands.handle("s1", "feche notepad")
+
+    assert resposta is not None
+    assert "111" in resposta and "222" in resposta
+    assert "PID" in resposta
+    assert "sim" not in resposta
+    assert commands.handle("s1", "sim") is None
+    assert fechados == []
+
+
+def test_chat_fora_da_allowlist_nao_vira_alvo(
+    tmp_path: Path, monkeypatch
+) -> None:
+    fechados: list[tuple[int, bool]] = []
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [{"name": "firefox.exe", "pid": 500}],
+    )
+    monkeypatch.setattr(
+        chat.processes,
+        "close_program",
+        lambda pid, policy, confirm=False: fechados.append((pid, confirm))
+        or {"pid": pid},
+    )
+    commands = _commands(tmp_path)
+
+    resposta = commands.handle("s1", "feche firefox")
+
+    assert resposta is not None
+    assert "não permitido" in resposta
+    assert commands.handle("s1", "sim") is None
+    assert fechados == []
 
 
 def test_sim_sem_pendencia_nao_e_comando(tmp_path: Path) -> None:
@@ -159,7 +264,21 @@ def test_confirmacao_desligada_apaga_na_hora(tmp_path: Path) -> None:
     assert not alvo.exists()
 
 
-def test_fecha_programa_inexistente(tmp_path: Path, monkeypatch) -> None:
+def test_fecha_programa_permitido_ausente(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        chat.processes,
+        "list_processes",
+        lambda limit=200: [{"name": "calc.exe", "pid": 9180}],
+    )
+
+    resposta = _commands(tmp_path).handle("s1", "feche o notepad")
+
+    assert resposta == "Não encontrei o processo 'notepad'."
+
+
+def test_fecha_programa_inexistente_nao_e_allowlist(
+    tmp_path: Path, monkeypatch
+) -> None:
     monkeypatch.setattr(
         chat.processes,
         "list_processes",
@@ -168,7 +287,7 @@ def test_fecha_programa_inexistente(tmp_path: Path, monkeypatch) -> None:
 
     resposta = _commands(tmp_path).handle("s1", "feche o firefox")
 
-    assert resposta == "Não encontrei o processo 'firefox'."
+    assert resposta is not None and "não permitido" in resposta
 
 
 def test_abre_site(tmp_path: Path, monkeypatch) -> None:

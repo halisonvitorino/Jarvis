@@ -102,6 +102,28 @@ recusados com `422 program_not_allowed`. Entradas inválidas da allowlist são
 ignoradas e não autorizam nada. No Windows a busca no `PATH` considera só
 `.exe` e `.com`; `.bat`/`.cmd` não são encontrados nem lançados.
 
+Fechar processo (`POST /api/automation/processes/close`, F71-08) só fecha
+processo cujo nome atual, resolvido pelo sistema operacional para o PID
+exato, esteja na allowlist de programas (`422 program_not_allowed` fora dela,
+com extensão de script ou nome inválido). PID inexistente ou protegido
+(próprio JARVIS, processo pai, PID ≤ 4 no Windows) é recusado sem matar. A
+rota pré-valida o alvo antes de emitir `confirmation_token`: alvo inválido
+recebe `422` sem confirmação; alvo válido recebe `409
+confirmation_required` como antes. O segundo pedido revalida PID e nome
+imediatamente antes de fechar; se o processo sumiu ou o PID foi reutilizado
+por outro nome, recusa sem matar. No Windows o fechamento usa `taskkill /PID
+<pid> /F`, sem `/T` (não mata a árvore); no Unix envia `SIGTERM` somente ao
+PID validado. O retorno inclui `{"action": "close", "pid": ..., "program":
+"<nome normalizado>"}`. Com confirmação desligada na configuração, a
+pré-validação e a revalidação continuam obrigatórias.
+
+No chat, `feche <programa>` resolve o nome pela allowlist/apelido e usa
+correspondência exata de nome normalizado (sem substring). Um único PID
+pede confirmação com programa e PID; vários PIDs do mesmo programa listam
+os PIDs e pedem o PID exato, sem criar pendência. Programa fora da allowlist
+não vira alvo. Existe limitação residual teórica de TOCTOU entre a última
+consulta e o kill (reuso de PID).
+
 Download (`POST /api/automation/browser` com `action="download"`, F71-07)
 não segue redirect automaticamente: cada salto é resolvido, validado e
 conferido como host público antes da próxima requisição, com no máximo 5

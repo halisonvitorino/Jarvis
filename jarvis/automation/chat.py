@@ -291,21 +291,43 @@ class AutomationCommands:
                 return f"Foquei a janela {item['title']}."
         return f"Nenhuma janela com o título '{query}'."
 
+    @staticmethod
+    def _process_key(raw_name: str) -> str:
+        """Nome normalizado do processo, sem sufixo .exe/.com."""
+        text = _normalize(raw_name)
+        for extension in (".exe", ".com"):
+            if text.endswith(extension):
+                text = text[: -len(extension)]
+                break
+        return text
+
     def _close_program(self, session_id: str, name: str) -> str:
-        wanted = _normalize(name).removesuffix(".exe")
+        # O nome pedido precisa passar pela allowlist/apelido: programa fora
+        # dela nunca vira alvo, e correspondência é exata (sem substring).
+        program = self.policy.ensure_program(_normalize(name))
+        wanted = self._process_key(program)
         # A lista precisa varrer todos os processos: o programa pedido pode
         # estar depois dos primeiros 200.
-        for item in processes.list_processes(limit=1000):
-            process_name = _normalize(item["name"]).removesuffix(".exe")
-            if wanted and wanted in process_name:
-                pid = int(item["pid"])
-                description = f"fechar o {process_name}"
-                return self._ask(
-                    session_id,
-                    description,
-                    lambda: processes.close_program(pid, self.policy, confirm=True),
-                )
-        return f"Não encontrei o processo '{name}'."
+        matches = [
+            item
+            for item in processes.list_processes(limit=1000)
+            if self._process_key(str(item["name"])) == wanted
+        ]
+        if not matches:
+            return f"Não encontrei o processo '{name}'."
+        if len(matches) > 1:
+            pids = ", ".join(str(int(item["pid"])) for item in matches)
+            return (
+                f"Há vários processos {program} abertos (PIDs: {pids}). "
+                "Informe o PID exato para fechar."
+            )
+        pid = int(matches[0]["pid"])
+        description = f"fechar o {program} (PID {pid})"
+        return self._ask(
+            session_id,
+            description,
+            lambda: processes.close_program(pid, self.policy, confirm=True),
+        )
 
     def _delete_file(self, session_id: str, path: str) -> str:
         target = self.policy.resolve_path(path)

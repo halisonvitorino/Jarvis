@@ -444,11 +444,19 @@ def test_delete_em_dois_passos(tmp_path: Path) -> None:
 
 def test_close_process_em_dois_passos(tmp_path: Path, monkeypatch) -> None:
     chamadas: list[tuple[int, bool]] = []
+    validados: list[int] = []
+
+    def fake_validate(pid: int, policy, **kwargs) -> dict:
+        validados.append(pid)
+        return {"pid": pid, "program": "notepad"}
 
     def fake_close(pid: int, policy, confirm: bool = False) -> dict:
         chamadas.append((pid, confirm))
-        return {"pid": pid}
+        return {"action": "close", "pid": pid, "program": "notepad"}
 
+    monkeypatch.setattr(
+        routes_automation.processes, "validate_close_target", fake_validate
+    )
     monkeypatch.setattr(routes_automation.processes, "close_program", fake_close)
     client = _client(tmp_path, automation_enabled=True)
 
@@ -459,6 +467,7 @@ def test_close_process_em_dois_passos(tmp_path: Path, monkeypatch) -> None:
     assert primeiro.status_code == 409
     token = primeiro.json()["confirmation_token"]
     assert chamadas == []
+    assert validados == [4321]
 
     segundo = client.post(
         "/api/automation/processes/close",
@@ -467,6 +476,103 @@ def test_close_process_em_dois_passos(tmp_path: Path, monkeypatch) -> None:
     )
     assert segundo.status_code == 200
     assert chamadas == [(4321, True)]
+    assert validados == [4321, 4321]
+
+
+def test_close_process_fora_da_allowlist_nao_recebe_token(
+    tmp_path: Path, monkeypatch
+) -> None:
+    chamadas: list[int] = []
+
+    def fake_validate(pid: int, policy, **kwargs) -> dict:
+        raise routes_automation.ProgramNotAllowed(
+            "Programa 'powershell.exe' não permitido."
+        )
+
+    def fake_close(pid: int, policy, confirm: bool = False) -> dict:
+        chamadas.append(pid)
+        return {"action": "close", "pid": pid, "program": "notepad"}
+
+    monkeypatch.setattr(
+        routes_automation.processes, "validate_close_target", fake_validate
+    )
+    monkeypatch.setattr(routes_automation.processes, "close_program", fake_close)
+    client = _client(tmp_path, automation_enabled=True)
+
+    resposta = client.post(
+        "/api/automation/processes/close",
+        json={"pid": 4321},
+        headers=_headers(),
+    )
+
+    assert resposta.status_code == 422
+    assert resposta.json()["error"] == "program_not_allowed"
+    assert "confirmation_token" not in resposta.json()
+    assert chamadas == []
+
+
+def test_close_process_nome_mudou_entre_passos_recusa_sem_kill(
+    tmp_path: Path, monkeypatch
+) -> None:
+    nomes = iter(["notepad.exe", "notepad.exe", "notepad.exe", "calc.exe"])
+
+    def fake_resolve(pid, run=None):
+        name = next(nomes)
+        return {"name": name, "pid": pid}
+
+    monkeypatch.setattr(routes_automation.processes, "_resolve_process", fake_resolve)
+    monkeypatch.setattr(routes_automation.processes, "_is_windows", lambda: True)
+    client = _client(
+        tmp_path,
+        automation_enabled=True,
+        automation_allowed_programs=["notepad", "calc"],
+    )
+
+    payload = {"pid": 4321}
+    primeiro = client.post(
+        "/api/automation/processes/close", json=payload, headers=_headers()
+    )
+    assert primeiro.status_code == 409
+    token = primeiro.json()["confirmation_token"]
+
+    segundo = client.post(
+        "/api/automation/processes/close",
+        json={**payload, "confirmation_token": token},
+        headers=_headers(),
+    )
+
+    assert segundo.status_code == 422
+    assert segundo.json()["error"] == "invalid_request"
+
+
+def test_close_process_pid_inexistente_nao_recebe_token(
+    tmp_path: Path, monkeypatch
+) -> None:
+    chamadas: list[int] = []
+
+    def fake_validate(pid: int, policy, **kwargs) -> dict:
+        raise ValueError(f"O processo de PID {pid} não existe.")
+
+    def fake_close(pid: int, policy, confirm: bool = False) -> dict:
+        chamadas.append(pid)
+        return {"pid": pid}
+
+    monkeypatch.setattr(
+        routes_automation.processes, "validate_close_target", fake_validate
+    )
+    monkeypatch.setattr(routes_automation.processes, "close_program", fake_close)
+    client = _client(tmp_path, automation_enabled=True)
+
+    resposta = client.post(
+        "/api/automation/processes/close",
+        json={"pid": 4321},
+        headers=_headers(),
+    )
+
+    assert resposta.status_code == 422
+    assert resposta.json()["error"] == "invalid_request"
+    assert "confirmation_token" not in resposta.json()
+    assert chamadas == []
 
 
 def test_overwrite_em_dois_passos(tmp_path: Path) -> None:

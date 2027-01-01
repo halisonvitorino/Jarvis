@@ -14,7 +14,11 @@ import signal
 import subprocess
 from typing import Any, Callable
 
-from jarvis.automation.safety import CapabilityUnavailable, SafetyPolicy
+from jarvis.automation.safety import (
+    CapabilityUnavailable,
+    ProgramNotAllowed,
+    SafetyPolicy,
+)
 
 
 def _tasklist(
@@ -136,18 +140,68 @@ def open_program(
     return {"action": "open", "program": name, "pid": pid}
 
 
-def _process_exists(
-    pid: int, run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
-) -> bool:
-    """Diz se o PID ainda está na lista de processos do Windows."""
-    result = run(
-        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    return str(pid) in result.stdout
+def _resolve_process(
+    pid: int,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> dict[str, Any] | None:
+    """Resolve o nome atual de um PID exato, ou ``None`` se não existir.
+
+    Não usa a listagem truncada de :func:`list_processes`. Falha do comando
+    de consulta vira ``CapabilityUnavailable`` em vez de "não existe", para
+    não mascarar erro do sistema operacional.
+
+    Raises:
+        CapabilityUnavailable: O comando de consulta não está disponível ou
+            falhou.
+    """
+    if _is_windows():
+        try:
+            result = run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CapabilityUnavailable(
+                f"Não foi possível consultar o PID {pid}."
+            ) from exc
+        if result.returncode != 0:
+            raise CapabilityUnavailable(f"Não foi possível consultar o PID {pid}.")
+        for row in csv.reader(io.StringIO(result.stdout or "")):
+            if len(row) < 2:
+                continue
+            try:
+                row_pid = int(row[1])
+            except ValueError:
+                continue
+            if row_pid == pid:
+                return {"name": row[0], "pid": pid}
+        return None
+
+    try:
+        result = run(
+            ["ps", "-p", str(pid), "-o", "comm="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CapabilityUnavailable(f"Não foi possível consultar o PID {pid}.") from exc
+    if result.returncode not in (0, 1):
+        raise CapabilityUnavailable(f"Não foi possível consultar o PID {pid}.")
+    if result.returncode == 1:
+        return None
+    lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    return {"name": lines[0], "pid": pid}
 
 
 def _refuse_protected(pid: int) -> None:
@@ -156,8 +210,35 @@ def _refuse_protected(pid: int) -> None:
         raise ValueError("O JARVIS não pode fechar o próprio processo.")
     if pid == os.getppid():
         raise ValueError("O JARVIS não pode fechar o processo que o iniciou.")
-    if os.name == "nt" and pid <= 4:
+    if _is_windows() and pid <= 4:
         raise ValueError("O PID pertence ao núcleo do Windows.")
+
+
+def validate_close_target(
+    pid: int,
+    policy: SafetyPolicy,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> dict[str, Any]:
+    """Valida um alvo de fechamento sem matar nada.
+
+    Confere PID válido, não protegido, existente e com o nome atual na
+    allowlist de programas. Usado pela rota antes de emitir confirmação e por
+    :func:`close_program` antes de fechar.
+
+    Raises:
+        ValueError: PID inválido, protegido ou inexistente.
+        ProgramNotAllowed: Nome atual fora da allowlist ou inválido.
+        CapabilityUnavailable: O comando de consulta falhou.
+    """
+    if pid <= 0:
+        raise ValueError("O PID deve ser maior que zero.")
+    _refuse_protected(pid)
+    current = _resolve_process(pid, run)
+    if current is None:
+        raise ValueError(f"O processo de PID {pid} não existe.")
+    program = policy.ensure_program(current["name"])
+    return {"pid": pid, "program": program}
 
 
 def close_program(
@@ -167,33 +248,59 @@ def close_program(
     confirm: bool = False,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
-    """Fecha um processo. Exige confirmação.
+    """Fecha um processo cujo nome atual esteja na allowlist. Exige confirmação.
+
+    O nome do PID é resolvido e autorizado antes do kill e revalidado logo
+    antes de matar. Existe janela teórica residual (TOCTOU) entre a última
+    consulta e o kill.
 
     Raises:
-        ValueError: PID inválido ou protegido.
-        CapabilityUnavailable: O sistema não fechou o processo.
+        ValueError: PID inválido, protegido, inexistente ou trocado.
+        ProgramNotAllowed: Nome atual fora da allowlist ou inválido.
+        CapabilityUnavailable: O sistema não fechou o processo ou a consulta
+            falhou.
     """
     policy.ensure_enabled()
     policy.ensure_confirmation(confirm)
-    if pid <= 0:
-        raise ValueError("O PID deve ser maior que zero.")
-    _refuse_protected(pid)
+    target = validate_close_target(pid, policy, run=run)
+    program = target["program"]
 
-    if os.name == "nt":
-        result = run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+    current = _resolve_process(pid, run)
+    if current is None:
+        raise ValueError(f"O processo de PID {pid} não existe mais.")
+    current_program = policy.ensure_program(current["name"])
+    if current_program != program:
+        raise ValueError(
+            f"O PID {pid} agora pertence a outro processo ({current_program}); "
+            "fechamento cancelado."
         )
-        if result.returncode != 0 and _process_exists(pid, run):
-            raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.")
+
+    if _is_windows():
+        try:
+            result = run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.") from exc
+        if result.returncode != 0:
+            remaining = _resolve_process(pid, run)
+            if remaining is not None:
+                try:
+                    remaining_program = policy.ensure_program(remaining["name"])
+                except ProgramNotAllowed:
+                    remaining_program = None
+                if remaining_program == program:
+                    raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.")
     else:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError as exc:
-            raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.") from exc
+            if _resolve_process(pid, run) is not None:
+                raise CapabilityUnavailable(f"Não foi possível fechar o PID {pid}.") from exc
 
-    policy.log("processes.close", f"pid={pid}", level="WARNING")
-    return {"action": "close", "pid": pid}
+    policy.log("processes.close", f"{program} pid={pid}", level="WARNING")
+    return {"action": "close", "pid": pid, "program": program}

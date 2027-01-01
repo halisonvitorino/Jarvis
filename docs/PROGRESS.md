@@ -5,6 +5,78 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-08 - Restringir fechamento de processo à allowlist (01/01/2027)
+
+Fecha o achado A4 da auditoria da Fase 5: `close_program(pid)` deixa de
+aceitar qualquer PID não protegido e passa a exigir nome atual na allowlist.
+F71-09 continua aberto e não foi iniciado.
+
+## O que foi entregue
+
+- **Consulta exata por PID** — `_resolve_process(pid, run)` em
+  `jarvis/automation/processes.py` consulta o PID exato (`tasklist /FI "PID eq
+  <pid>" /FO CSV /NH` no Windows, `ps -p <pid> -o comm=` no Unix) sem usar a
+  listagem truncada. `None` só quando a consulta foi bem-sucedida e o PID não
+  existe; falha do comando vira `CapabilityUnavailable`, sem matar nada.
+- **Pré-validação reutilizável** — `validate_close_target(pid, policy, run=...)`
+  confere PID > 0, proteção (próprio JARVIS, pai, PID ≤ 4 no Windows),
+  existência e `policy.ensure_program(nome atual)`. Na allowlist devolve
+  `{"pid", "program"}`; fora, script ou nome inválido levanta
+  `ProgramNotAllowed`; PID inválido/protegido/inexistente levanta `ValueError`.
+- **Revalidação antes do kill** — `close_program` faz, em ordem: automação
+  ligada, confirmação interna, pré-validação, nova resolução do PID e
+  exigência de mesmo PID + mesmo nome normalizado. Se o processo sumiu ou o
+  PID foi reutilizado por outro nome, recusa sem matar.
+- **Fechamento sem árvore** — Windows usa `taskkill /PID <pid> /F`, sem `/T`;
+  Unix envia `SIGTERM` somente ao PID validado, sem grupo. Se o comando falhar
+  e o processo continuar vivo com o mesmo nome, erro estável
+  (`CapabilityUnavailable`); se a consulta confirmar ausência, trata como
+  fechado. Retorno inclui `{"action": "close", "pid", "program"}` e o log
+  registra programa + PID.
+- **Rota HTTP** — `POST /api/automation/processes/close` pré-valida o alvo
+  antes de emitir `confirmation_token`: alvo inválido responde `422` sem
+  confirmar; alvo válido mantém o fluxo em dois passos da F71-05 e revalida
+  ao fechar. Com confirmação desligada, pré-validação e revalidação continuam.
+- **Chat** — `_close_program` resolve o nome pela allowlist/apelido, usa
+  correspondência exata de nome normalizado (sem substring), pede confirmação
+  com programa e PID quando há um único processo e, com vários PIDs do mesmo
+  programa, lista os PIDs sem criar pendência. Programa fora da allowlist não
+  vira alvo.
+- **Testes** — `tests/test_automation_processes.py`,
+  `tests/test_automation_commands.py` e `tests/test_automation_routes.py`
+  cobrem permitido, fora da allowlist, inexistente, protegidos, script,
+  allowlist com extensão nos dois sentidos, reuso de PID, processo que some na
+  revalidação, Windows sem `/T`, Unix só no PID, falha de consulta, pré-validação
+  da rota, dois passos com troca de nome, chat exato/ambiguado/fora da
+  allowlist/substring e regressões de automação desligada e confirmação,
+  contando chamadas de kill nas recusas.
+- **Documentação** — `docs/contrato-http.md` (regra de fechamento, retorno com
+  `program`) e esta seção.
+
+## Limitação residual
+
+Existe janela teórica de TOCTOU entre a última consulta de nome/PID e o kill
+(reuso de PID). A revalidação reduz a janela, mas não elimina a corrida.
+
+## Validação
+
+- Testes focados (`processes`, `safety`, `commands`, `routes`): `156 passed`.
+- Suíte completa (`python -m pytest -q`): `829 passed`.
+- `git diff --check`: sem erros.
+
+## Revisões
+
+- **QA Test Engineer** — matriz permitido/fora/inexistente/protegido/reuso/
+  ambíguo/rota/chat conferida nos testes focados; sem achado bloqueante.
+- **Code Reviewer** — conferido parse CSV do `tasklist`, `ps` por PID, ordem de
+  revalidação, contrato da rota e retorno com `program`; sem achado bloqueante.
+- **Security Reviewer** — conferidos bypass por substring, PID reutilizado,
+  allowlist com script, árvore de processos (sem `/T`/grupo), confirmação para
+  alvo inválido e nome parecido; limitação residual de TOCTOU registrada.
+  Sem achado bloqueante.
+
+---
+
 # F71-07 - Revalidar redirects de download (01/01/2027)
 
 Fecha o achado A3 da auditoria da Fase 5 para o download da automação. A4
