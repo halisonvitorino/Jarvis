@@ -5,6 +5,66 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-06 - Abrir programa sem argumentos livres (01/01/2027)
+
+Fecha o achado A2 da auditoria da Fase 5 para abertura de programas.
+A3 (redirect de download) e A4 (fechar PID sem vínculo com allowlist)
+continuam abertos (F71-07 a F71-09).
+
+## O que foi entregue
+
+- **Sem `args` de ponta a ponta** — `AutomationProcessOpenRequest` perdeu o
+  campo `args` (com `extra="forbid"`, pedido com `args` responde `422` sem
+  executar); a rota chama `processes.open_program(payload.program, policy)` e
+  `open_program` não aceita mais `args`. O launcher recebe uma lista com um
+  único item, o executável resolvido. Nenhum chamador interno passa
+  argumento; o chat continua chamando `open_program(target, policy)` e texto
+  como `abra chrome https://exemplo` ou `abra code C:\projeto` é recusado.
+- **Extensões no Windows** — `_WINDOWS_EXECUTABLE_EXTS` virou `(.exe, .com)`;
+  `_find_executable` procura só essas extensões, recusa resultado com outra
+  extensão mesmo que `shutil.which` devolva algo diferente (comparação sem
+  caixa) e, fora do Windows, recusa resultado terminado em `.bat`, `.cmd`,
+  `.ps1`, `.vbs`, `.js` ou `.sh` mantendo executável Unix sem extensão.
+- **Validação do nome e da allowlist** — `_normalize_program` em
+  `jarvis/automation/safety.py` recusa vazio, `/`, `\`, `:`, aspas, crase,
+  metacaracteres de shell (`; & | < > ^ % $`), quebra de linha, controle,
+  início com `-` ou `/` e extensão diferente de `.exe`/`.com` (inclusive
+  `.bat`, `.cmd`, `.ps1`, `.lnk` e extensão dupla `evil.exe.bat`). Remove só
+  `.exe`/`.com`, resolve apelido (inclusive com espaço, como `bloco de
+  notas`) e compara com allowlist normalizada; entrada inválida da allowlist
+  é ignorada (`evil.bat` não autoriza `evil`) e não aparece em
+  `Permitidos:`.
+- **Documentação** — `docs/contrato-http.md` (abertura só com `program`,
+  `args` desconhecido → `422`), `README.md` e `.env.example` (allowlist é de
+  nome `.exe`/`.com` no Windows, sem argumentos nem scripts).
+- **Testes** — `tests/test_automation_processes.py`,
+  `tests/test_automation_safety.py`, `tests/test_automation_commands.py` e
+  `tests/test_automation_routes.py` cobrem HTTP com/sem `args`, assinatura
+  interna, launcher com lista de um item, Windows `.exe`/`.com`, ausência de
+  `.bat`/`.cmd`, resultado com extensão errada, script na allowlist,
+  allowlist `.exe` nos dois sentidos, flag, caminho, URL, metacaractere,
+  chat com alvo, apelido válido, fora da allowlist, automação desligada e
+  regressões da F71-05.
+
+## Validação
+
+- Focados (`processes`, `safety`, `commands`, `routes`, `aliases`, `folders`):
+  `146 passed`.
+- Suíte completa (`python -m pytest -q`): `779 passed`.
+- `git diff --check`: sem erros.
+
+## Revisões
+
+- **QA Test Engineer** — conferiu a matriz HTTP/chat/interno, extensões e
+  allowlist nos testes focados; sem achado bloqueante.
+- **Code Reviewer** — conferiu chamadores de `open_program`, schema, rota e
+  contrato; nenhum `args` residual fora do teste de assinatura.
+- **Security Reviewer** — testou flag, caminho, URL, metacaractere, extensão
+  dupla, allowlist com script e `which` devolvendo script; sem achado
+  bloqueante.
+
+---
+
 # F71-05 - Autenticação e confirmação da automação (01/01/2027)
 
 Fecha o achado A1 da auditoria da Fase 5 nas rotas `/api/automation` e na

@@ -89,6 +89,19 @@ No chat, a confirmação de ação pendente aceita somente `sim`, `confirmo` ou
 `autorizo` (após normalização de caixa, acentos e pontuação), dentro de 120
 segundos; palavras fracas não confirmam e a pendência expirada não executa.
 
+`POST /api/automation/processes/open` aceita somente `{"program": "..."}`
+(F71-06). O campo `args` foi removido: por ser campo desconhecido, um pedido
+com `args` responde `422` sem executar. Abrir programa é só abrir o programa:
+o launcher recebe uma lista com um único item, o executável resolvido, sem
+argumento vindo de HTTP, chat ou chamador interno. Nome e allowlist aceitam
+somente nome simples (apelidos conhecidos, inclusive com espaço, como
+`bloco de notas`); `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.lnk`, `.sh` e
+qualquer extensão diferente de `.exe`/`.com`, além de caminho, URL, flag
+(`-`/`/`), metacaractere de shell, aspas, crase e caractere de controle, são
+recusados com `422 program_not_allowed`. Entradas inválidas da allowlist são
+ignoradas e não autorizam nada. No Windows a busca no `PATH` considera só
+`.exe` e `.com`; `.bat`/`.cmd` não são encontrados nem lançados.
+
 ### Integrações externas (Fase 7)
 
 As integrações são somente leitura e desligadas por padrão

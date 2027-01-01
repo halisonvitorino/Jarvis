@@ -151,7 +151,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |
 | `JARVIS_AUTOMATION_TOKEN`                 | vazio                                                         | Token local (>= 32 caracteres) exigido no header `X-JARVIS-Automation-Token` das rotas `/api/automation`; vazio responde `503 automation_token_not_configured` |
 | `JARVIS_AUTOMATION_ALLOWED_DIRS`         | `data/automation`                                             | Pastas permitidas, separadas por vírgula                            |
-| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint,explorer`                               | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
+| `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint,explorer`                               | Programas permitidos (nome `.exe`/`.com` no Windows, sem argumentos; `.bat`/`.cmd` e scripts são recusados); `calculadora` e `bloco de notas` são apelidos |
 | `JARVIS_WEB_SEARCH_ENABLED`              | `true`                                                        | Liga a busca na web do chat                                         |
 | `JARVIS_WEB_SEARCH_BASE_URL`             | `https://lite.duckduckgo.com/lite/`                           | Endpoint da busca HTML (sem chave)                                  |
 | `JARVIS_WEB_SEARCH_TIMEOUT_SECONDS`      | `10`                                                          | Prazo da busca na web, em segundos                                  |

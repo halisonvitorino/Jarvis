@@ -20,6 +20,7 @@ def _commands(
     require_confirmation: bool = True,
     input_enabled: bool = True,
     clock=None,
+    programs: list[str] | None = None,
 ) -> AutomationCommands:
     settings = load_settings(
         _env_file=None,
@@ -27,7 +28,7 @@ def _commands(
         automation_input_enabled=input_enabled,
         automation_require_confirmation=require_confirmation,
         automation_allowed_dirs=[tmp_path / "auto"],
-        automation_allowed_programs=["notepad"],
+        automation_allowed_programs=programs or ["notepad"],
         database_path=tmp_path / "jarvis.db",
         log_dir=tmp_path / "logs",
         data_dir=tmp_path,
@@ -371,3 +372,43 @@ def test_falha_do_interpretador_nao_derruba_o_turno(tmp_path: Path) -> None:
     )
 
     assert manager._automation_reply("s1", "teste") is None
+
+
+@pytest.mark.parametrize(
+    "mensagem",
+    [
+        "abra chrome https://exemplo",
+        "abra code C:\\projeto",
+        "abra chrome exemplo.com",
+        "abra notepad --flag",
+    ],
+)
+def test_chat_nao_abre_programa_com_alvo(
+    tmp_path: Path, monkeypatch, mensagem: str
+) -> None:
+    def proibido(*args, **kwargs):
+        raise AssertionError("não deveria procurar executável")
+
+    monkeypatch.setattr(chat.processes, "_find_executable", proibido)
+    commands = _commands(tmp_path, programs=["notepad", "chrome", "code"])
+
+    resposta = commands.handle("s1", mensagem)
+
+    assert resposta is not None
+    assert not resposta.startswith("Abri")
+    assert "não permitido" in resposta
+
+
+def test_chat_abre_apelido_valido(tmp_path: Path, monkeypatch) -> None:
+    chamadas: list[str] = []
+
+    def fake_open(program: str, policy) -> dict:
+        chamadas.append(policy.ensure_program(program))
+        return {"program": "notepad", "pid": 42}
+
+    monkeypatch.setattr(chat.processes, "open_program", fake_open)
+
+    resposta = _commands(tmp_path).handle("s1", "abra bloco de notas")
+
+    assert resposta == "Abri o notepad."
+    assert chamadas == ["notepad"]

@@ -120,3 +120,102 @@ def test_log_nao_quebra_quando_o_banco_falha(tmp_path: Path) -> None:
     with pytest.raises(DatabaseError):
         with connect(settings.database_path) as connection:
             connection.execute("SELECT * FROM system_events")
+
+
+@pytest.mark.parametrize(
+    "nome",
+    [
+        "evil.bat",
+        "evil.cmd",
+        "evil.ps1",
+        "evil.lnk",
+        "evil.vbs",
+        "evil.js",
+        "evil.msi",
+        "evil.sh",
+        "evil.exe.bat",
+    ],
+)
+def test_extensao_de_script_recusada_mesmo_na_allowlist(
+    tmp_path: Path, nome: str
+) -> None:
+    policy = SafetyPolicy(
+        _settings(tmp_path, automation_allowed_programs=["notepad", nome])
+    )
+
+    with pytest.raises(ProgramNotAllowed):
+        policy.ensure_program(nome)
+    with pytest.raises(ProgramNotAllowed):
+        policy.ensure_program(nome.split(".")[0])
+
+
+def test_allowlist_com_script_nao_autoriza_base(tmp_path: Path) -> None:
+    policy = SafetyPolicy(
+        _settings(tmp_path, automation_allowed_programs=["evil.bat"])
+    )
+
+    with pytest.raises(ProgramNotAllowed) as erro:
+        policy.ensure_program("evil")
+    assert "evil.bat" not in str(erro.value).split("Permitidos:")[-1]
+
+
+def test_allowlist_com_exe_aceita_pedido_com_e_sem_extensao(tmp_path: Path) -> None:
+    policy = SafetyPolicy(
+        _settings(tmp_path, automation_allowed_programs=["notepad.exe"])
+    )
+
+    assert policy.ensure_program("notepad") == "notepad"
+    assert policy.ensure_program("notepad.exe") == "notepad"
+
+
+@pytest.mark.parametrize(
+    "nome",
+    [
+        "-something",
+        "/something",
+        "C:\\Windows\\notepad.exe",
+        "../notepad",
+        "https://exemplo",
+        "notepad;calc",
+        "notepad&calc",
+        "notepad|calc",
+        "notepad<x",
+        "notepad>x",
+        "notepad^x",
+        "%PATH%",
+        "$HOME",
+        'notepad"x',
+        "notepad'x",
+        "notepad`x",
+        "notepad\ncalc",
+        "notepad\rcalc",
+        "notepad\tcalc",
+        "notepad\x00",
+        "notepad:calc",
+    ],
+)
+def test_nome_com_flag_caminho_url_ou_metacaractere_e_recusado(
+    tmp_path: Path, nome: str
+) -> None:
+    policy = SafetyPolicy(_settings(tmp_path))
+
+    with pytest.raises(ProgramNotAllowed):
+        policy.ensure_program(nome)
+
+
+def test_allowlist_com_entrada_invalida_nao_aparece_na_mensagem(
+    tmp_path: Path,
+) -> None:
+    policy = SafetyPolicy(
+        _settings(
+            tmp_path,
+            automation_allowed_programs=["notepad", "evil.bat", "-flag"],
+        )
+    )
+
+    with pytest.raises(ProgramNotAllowed) as erro:
+        policy.ensure_program("powershell")
+    mensagem = str(erro.value)
+    assert "Permitidos: notepad." in mensagem
+    assert "evil" not in mensagem
+    assert "-flag" not in mensagem

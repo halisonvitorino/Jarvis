@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,12 +19,12 @@ from jarvis.automation.safety import (
 from jarvis.core.config import load_settings
 
 
-def _policy(tmp_path: Path) -> SafetyPolicy:
+def _policy(tmp_path: Path, programs: list[str] | None = None) -> SafetyPolicy:
     settings = load_settings(
         _env_file=None,
         automation_enabled=True,
         automation_allowed_dirs=[tmp_path / "auto"],
-        automation_allowed_programs=["notepad"],
+        automation_allowed_programs=programs or ["notepad"],
         database_path=tmp_path / "jarvis.db",
         log_dir=tmp_path / "logs",
         data_dir=tmp_path,
@@ -165,3 +166,152 @@ def test_fecha_processo_com_confirmacao(tmp_path: Path) -> None:
     result = processes.close_program(1234, policy, confirm=True, run=runner)
 
     assert result == {"action": "close", "pid": 1234}
+
+
+def test_open_program_nao_aceita_args(tmp_path: Path) -> None:
+    """A assinatura interna não tem mais o parâmetro ``args`` (F71-06)."""
+    policy = _policy(tmp_path)
+
+    assert "args" not in inspect.signature(processes.open_program).parameters
+    with pytest.raises(TypeError):
+        processes.open_program("notepad", policy, args=["--evil"])  # type: ignore[call-arg]
+
+
+def test_launcher_recebe_apenas_o_executavel(tmp_path: Path, monkeypatch) -> None:
+    policy = _policy(tmp_path)
+    monkeypatch.setattr(processes, "_is_windows", lambda: True)
+
+    def fake_which(name: str) -> str | None:
+        if name == "notepad.exe":
+            return "C:/Windows/System32/notepad.exe"
+        return None
+
+    monkeypatch.setattr(processes.shutil, "which", fake_which)
+    chamadas: list[list[str]] = []
+
+    def launcher(command: list[str]):
+        chamadas.append(command)
+        return SimpleNamespace(pid=7)
+
+    result = processes.open_program("notepad", policy, launcher=launcher)
+
+    assert result == {"action": "open", "program": "notepad", "pid": 7}
+    assert chamadas == [["C:/Windows/System32/notepad.exe"]]
+
+
+def test_windows_encontra_com_quando_nao_ha_exe(tmp_path: Path, monkeypatch) -> None:
+    policy = _policy(tmp_path, ["programa"])
+    monkeypatch.setattr(processes, "_is_windows", lambda: True)
+
+    def fake_which(name: str) -> str | None:
+        if name == "programa.com":
+            return "C:/bin/programa.com"
+        return None
+
+    monkeypatch.setattr(processes.shutil, "which", fake_which)
+    chamadas: list[list[str]] = []
+
+    def launcher(command: list[str]):
+        chamadas.append(command)
+        return SimpleNamespace(pid=9)
+
+    result = processes.open_program("programa", policy, launcher=launcher)
+
+    assert result["pid"] == 9
+    assert chamadas == [["C:/bin/programa.com"]]
+
+
+@pytest.mark.parametrize("ext", [".bat", ".cmd"])
+def test_windows_nao_encontra_script_no_path(
+    tmp_path: Path, monkeypatch, ext: str
+) -> None:
+    policy = _policy(tmp_path, ["tool"])
+    monkeypatch.setattr(processes, "_is_windows", lambda: True)
+    procurados: list[str] = []
+    chamadas: list[list[str]] = []
+
+    def fake_which(name: str) -> str | None:
+        procurados.append(name)
+        if name.lower().startswith("tool"):
+            return f"C:/bin/tool{ext}"
+        return None
+
+    monkeypatch.setattr(processes.shutil, "which", fake_which)
+
+    with pytest.raises(CapabilityUnavailable):
+        processes.open_program("tool", policy, launcher=lambda c: chamadas.append(c))
+
+    assert chamadas == []
+    assert all(not name.lower().endswith((".bat", ".cmd")) for name in procurados)
+
+
+@pytest.mark.parametrize("ext", [".bat", ".cmd", ".ps1"])
+def test_resultado_com_extensao_errada_e_recusado(
+    tmp_path: Path, monkeypatch, ext: str
+) -> None:
+    policy = _policy(tmp_path, ["tool"])
+    monkeypatch.setattr(processes, "_is_windows", lambda: True)
+    monkeypatch.setattr(processes.shutil, "which", lambda name: f"C:/bin/tool{ext}")
+    chamadas: list[list[str]] = []
+
+    def launcher(command: list[str]):
+        chamadas.append(command)
+        return SimpleNamespace(pid=1)
+
+    with pytest.raises(CapabilityUnavailable):
+        processes.open_program("tool", policy, launcher=launcher)
+    assert chamadas == []
+
+
+@pytest.mark.parametrize("ext", [".bat", ".cmd", ".ps1", ".vbs", ".js", ".sh"])
+def test_fora_do_windows_recusa_resultado_script(monkeypatch, ext: str) -> None:
+    monkeypatch.setattr(processes, "_is_windows", lambda: False)
+    monkeypatch.setattr(processes.shutil, "which", lambda name: f"/bin/{name}{ext}")
+
+    assert processes._find_executable("tool") is None
+
+
+def test_fora_do_windows_aceita_executavel_sem_extensao(monkeypatch) -> None:
+    monkeypatch.setattr(processes, "_is_windows", lambda: False)
+    monkeypatch.setattr(processes.shutil, "which", lambda name: f"/bin/{name}")
+
+    assert processes._find_executable("tool") == "/bin/tool"
+
+
+def test_automacao_desligada_recusa_antes_de_procurar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from jarvis.automation.safety import AutomationDisabled
+
+    settings = load_settings(
+        _env_file=None,
+        automation_enabled=False,
+        automation_allowed_dirs=[tmp_path / "auto"],
+        automation_allowed_programs=["notepad"],
+        database_path=tmp_path / "jarvis.db",
+        log_dir=tmp_path / "logs",
+        data_dir=tmp_path,
+    )
+    policy = SafetyPolicy(settings)
+
+    def proibido(*args, **kwargs):
+        raise AssertionError("não deveria procurar nem lançar")
+
+    monkeypatch.setattr(processes, "_find_executable", proibido)
+
+    with pytest.raises(AutomationDisabled):
+        processes.open_program("notepad", policy, launcher=proibido)
+
+
+def test_launcher_oserror_mantem_erro_estavel(tmp_path: Path, monkeypatch) -> None:
+    policy = _policy(tmp_path)
+    monkeypatch.setattr(processes, "_is_windows", lambda: False)
+    monkeypatch.setattr(processes.shutil, "which", lambda name: f"/bin/{name}")
+
+    def launcher(command: list[str]):
+        raise OSError("falhou")
+
+    with pytest.raises(
+        CapabilityUnavailable, match="Não foi possível abrir o programa: notepad"
+    ):
+        processes.open_program("notepad", policy, launcher=launcher)

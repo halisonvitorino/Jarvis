@@ -324,7 +324,7 @@ def build_automation_router(
         denied = _check_access(request, settings)
         if denied is not None:
             return denied
-        return _call(lambda: processes.open_program(payload.program, policy, args=payload.args))
+        return _call(lambda: processes.open_program(payload.program, policy))
 
     @router.post("/processes/close")
     def close_process(payload: AutomationProcessCloseRequest, request: Request) -> Any:

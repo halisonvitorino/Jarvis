@@ -118,6 +118,41 @@ PROGRAM_ALIASES = {
 }
 
 
+#: Extensões de executável aceitas no nome do programa. Scripts (``.bat``,
+#: ``.cmd``, ``.ps1``, ...) e qualquer outra extensão são recusados.
+PROGRAM_EXECUTABLE_EXTS = ("exe", "com")
+
+#: Caracteres proibidos no nome do programa: separadores, drive/URL, aspas,
+#: crase e metacaracteres de shell.
+_PROGRAM_FORBIDDEN_CHARS = frozenset(":/\\;\"'`&|<>^%$")
+
+
+def _normalize_program(value: str) -> str | None:
+    """Normaliza o nome do programa ou devolve ``None`` quando é inválido.
+
+    Aparência de flag (``-`` ou ``/``), caminho, URL, metacaractere de shell,
+    caractere de controle e extensão diferente de ``.exe``/``.com`` são
+    recusados. Remove somente o sufixo ``.exe`` ou ``.com`` e depois resolve
+    o apelido conhecido.
+    """
+    text = value.strip().lower()
+    if not text or text.startswith(("-", "/")):
+        return None
+    if any(char in _PROGRAM_FORBIDDEN_CHARS for char in text):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return None
+    last_token = text.rsplit(None, 1)[-1]
+    if "." in last_token:
+        extension = last_token.rsplit(".", 1)[1]
+        if extension not in PROGRAM_EXECUTABLE_EXTS:
+            return None
+        text = text.removesuffix("." + extension)
+    if not text:
+        return None
+    return PROGRAM_ALIASES.get(text, text)
+
+
 class CapabilityUnavailable(AutomationError):
     """O recurso do sistema operacional ou o pacote opcional não existe."""
 
@@ -261,22 +296,23 @@ class SafetyPolicy:
     def ensure_program(self, program: str) -> str:
         """Recusa programas fora da lista permitida.
 
-        O nome não pode trazer diretório. Assim, um pedido com caminho não
-        executa um binário que não está no ``PATH``.
+        O nome não pode trazer diretório, caminho, URL, flag, metacaractere
+        de shell, aspas, controle nem extensão diferente de ``.exe``/``.com``.
+        Entradas inválidas da allowlist são ignoradas, para que ``evil.bat``
+        não autorize ``evil``.
 
         Raises:
-            ProgramNotAllowed: Nome vazio, com separador ou fora da lista.
+            ProgramNotAllowed: Nome inválido ou fora da lista.
         """
-        text = program.strip()
-        if not text or "/" in text or "\\" in text:
+        name = _normalize_program(program)
+        if name is None:
             raise ProgramNotAllowed(
                 f"Programa '{program}' não permitido. Informe só o nome do programa."
             )
-        name = text.lower().removesuffix(".exe")
-        name = PROGRAM_ALIASES.get(name, name)
         allowed = {
-            item.strip().lower().removesuffix(".exe")
+            normalized
             for item in self.settings.automation_allowed_programs
+            if (normalized := _normalize_program(item)) is not None
         }
         if name not in allowed:
             raise ProgramNotAllowed(

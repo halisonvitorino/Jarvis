@@ -683,3 +683,63 @@ def test_segredos_nao_vazam_em_status_erro_log_ou_evento(
     detalhes = " ".join(str(linha[0]) for linha in linhas)
     assert TOKEN not in detalhes
     assert token_confirmacao not in detalhes
+
+
+def test_abrir_programa_com_args_da_422_sem_executar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    chamadas: list[str] = []
+
+    def fake_open(program: str, policy) -> dict:
+        chamadas.append(program)
+        return {"action": "open", "program": program, "pid": 1}
+
+    monkeypatch.setattr(routes_automation.processes, "open_program", fake_open)
+    client = _client(tmp_path, automation_enabled=True)
+
+    resposta = client.post(
+        "/api/automation/processes/open",
+        json={"program": "notepad", "args": ["--evil"]},
+        headers=_headers(),
+    )
+
+    assert resposta.status_code == 422
+    assert chamadas == []
+
+
+def test_abrir_programa_sem_args(tmp_path: Path, monkeypatch) -> None:
+    chamadas: list[str] = []
+
+    def fake_open(program: str, policy) -> dict:
+        chamadas.append(program)
+        return {"action": "open", "program": program, "pid": 1}
+
+    monkeypatch.setattr(routes_automation.processes, "open_program", fake_open)
+    client = _client(tmp_path, automation_enabled=True)
+
+    resposta = client.post(
+        "/api/automation/processes/open",
+        json={"program": "notepad"},
+        headers=_headers(),
+    )
+
+    assert resposta.status_code == 200
+    assert resposta.json() == {"action": "open", "program": "notepad", "pid": 1}
+    assert chamadas == ["notepad"]
+
+
+def test_abrir_programa_fora_da_lista_da_422(tmp_path: Path, monkeypatch) -> None:
+    def proibido(*args, **kwargs):
+        raise AssertionError("não deveria procurar executável")
+
+    monkeypatch.setattr(routes_automation.processes, "_find_executable", proibido)
+    client = _client(tmp_path, automation_enabled=True)
+
+    resposta = client.post(
+        "/api/automation/processes/open",
+        json={"program": "powershell"},
+        headers=_headers(),
+    )
+
+    assert resposta.status_code == 422
+    assert resposta.json()["error"] == "program_not_allowed"

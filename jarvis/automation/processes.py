@@ -82,7 +82,11 @@ def list_processes(
 
 #: Extensões que o Windows executa direto. Um arquivo sem extensão no
 #: ``PATH`` (por exemplo o ``notepad`` do Git Bash) não é um binário Win32.
-_WINDOWS_EXECUTABLE_EXTS = (".exe", ".com", ".bat", ".cmd")
+#: ``.bat`` e ``.cmd`` ficam de fora: script não é aberto pela automação.
+_WINDOWS_EXECUTABLE_EXTS = (".exe", ".com")
+
+#: Extensões de script recusadas fora do Windows.
+_SCRIPT_EXTS = (".bat", ".cmd", ".ps1", ".vbs", ".js", ".sh")
 
 
 def _is_windows() -> bool:
@@ -92,15 +96,21 @@ def _is_windows() -> bool:
 def _find_executable(name: str) -> str | None:
     """Localiza o binário real do programa no ``PATH``.
 
-    No Windows a busca considera apenas as extensões executáveis. Sem isso,
+    No Windows a busca considera apenas ``.exe`` e ``.com``. Sem isso,
     ``shutil.which`` devolve primeiro um arquivo sem extensão (como o
-    ``notepad`` do Git Bash), e o ``Popen`` falha com ``WinError 193``.
+    ``notepad`` do Git Bash), e o ``Popen`` falha com ``WinError 193``. Um
+    resultado com outra extensão é recusado, nunca lançado. Fora do Windows,
+    ``shutil.which`` é mantido, mas resultado com extensão de script é
+    recusado.
     """
     if not _is_windows():
-        return shutil.which(name)
+        found = shutil.which(name)
+        if not found or found.lower().endswith(_SCRIPT_EXTS):
+            return None
+        return found
     for extension in _WINDOWS_EXECUTABLE_EXTS:
         found = shutil.which(name + extension)
-        if found:
+        if found and found.lower().endswith(extension):
             return found
     return None
 
@@ -109,17 +119,16 @@ def open_program(
     program: str,
     policy: SafetyPolicy,
     *,
-    args: list[str] | None = None,
     launcher: Callable[..., Any] = subprocess.Popen,
 ) -> dict[str, Any]:
-    """Abre um programa permitido e devolve o PID."""
+    """Abre um programa permitido, sem argumentos, e devolve o PID."""
     policy.ensure_enabled()
     name = policy.ensure_program(program)
     executable = _find_executable(name)
     if executable is None:
         raise CapabilityUnavailable(f"Programa não encontrado: {name}")
     try:
-        process = launcher([executable, *(args or [])])
+        process = launcher([executable])
     except OSError as exc:
         raise CapabilityUnavailable(f"Não foi possível abrir o programa: {name}") from exc
     pid = int(getattr(process, "pid", 0) or 0)
