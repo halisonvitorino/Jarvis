@@ -5,6 +5,70 @@ Leia junto com PROJECT_CONTEXT.md, ARCHITECTURE.md, ROADMAP.md, AI_RULES.md e TA
 
 ---
 
+# F71-05 - Autenticação e confirmação da automação (01/01/2027)
+
+Fecha o achado A1 da auditoria da Fase 5 nas rotas `/api/automation` e na
+confirmação do chat. A2/A3/A4 continuam abertos (F71-06 a F71-09).
+
+## O que foi entregue
+
+- **Token local** — `JARVIS_AUTOMATION_TOKEN` em `jarvis/core/config.py` e
+  `.env.example` (vazio por padrão; se preenchido, mínimo de 32 caracteres e
+  valor curto é erro de configuração). Todas as rotas `/api/automation/*`
+  exigem `X-JARVIS-Automation-Token` comparado em tempo constante. Sem token
+  configurado: `503 automation_token_not_configured`; ausente/errado: `401
+  automation_unauthorized`; token não é aceito por query, corpo ou cookie.
+- **Origem local** — `is_local_origin` em `jarvis/ui/middlewares.py` (usado
+  também por `is_allowed_ws_origin`, sem mudar o comportamento do WebSocket).
+  Nas rotas de automação, `Origin`/`Referer` de origem externa ou
+  `Sec-Fetch-Site: cross-site` devolvem `403 automation_origin_forbidden`
+  mesmo com token correto. Cliente local sem `Origin`/`Referer` continua
+  aceito com token.
+- **Confirmação em dois passos** — schemas de automação passam a rejeitar
+  campo desconhecido (`extra="forbid"`) e `confirm: bool` foi removido de
+  processo e arquivo; entrada agora é `confirmation_token` opcional. Ações
+  destrutivas HTTP (`processes/close`, `files` delete e `create` com
+  `overwrite=true` em destino existente) respondem `409
+  confirmation_required` com token aleatório, expiração de 60 s e uso único,
+  vinculado à rota e ao payload canônico, guardado só como hash em memória
+  (teto de 128, relógio monotônico injetável). Com confirmação desligada, a
+  ação autenticada executa sem token de confirmação.
+- **Chat** — `_CONFIRM_WORDS` passa a ser somente `sim`, `confirmo` e
+  `autorizo`; palavras fracas não confirmam. `PendingAction` ganha expiração
+  com relógio monotônico injetável e TTL de 120 s. Pendência expirada não
+  executa nem com palavra forte e responde `A confirmação expirou. Repita o
+  comando.`; outra mensagem descarta a pendência como antes.
+- **Documentação** — `docs/contrato-http.md` (header, origem, erros e
+  confirmação em dois passos), `.env.example` e `README.md` (sem valor de
+  exemplo).
+- **Testes** — `tests/test_automation_routes.py`, `tests/test_automation_commands.py`
+  e `tests/test_config.py` cobrem token ausente/curto/correto, origem externa,
+  local e sem origem, `Sec-Fetch-Site`, `confirm: true` rejeitado, dois passos
+  para delete/close/overwrite, token vinculado, reutilizado e expirado,
+  confirmação desligada, palavras fortes/fracas, TTL do chat e não vazamento
+  de segredo em status, erro, log e `system_events`.
+
+## Revisões
+
+- **QA Test Engineer** — conferiu a matriz auth/origem/confirmação/TTL e as
+  evidências dos comandos abaixo; sem achado bloqueante.
+- **Code Reviewer** — revisou diff, contrato, schemas, chamadores e docs; sem
+  achado bloqueante.
+- **Security Reviewer** — conferiu bypass por header ausente, origem externa,
+  token em query, `confirm: true`, payload trocado, replay, expiração e
+  vazamento em log/status; sem achado bloqueante.
+
+## Validação
+
+- Testes focados (`python -m pytest tests/test_automation_routes.py tests/test_automation_commands.py tests/test_config.py tests/test_cors.py tests/test_automation_safety.py -q`): **90 passed**, exit 0 (12,33 s), em 01/01/2027.
+- Suíte completa (`python -m pytest -q`): **721 passed**, exit 0 (86,44 s), em 01/01/2027.
+- `git diff --check`: sem erros, exit 0.
+- **Validação manual**: não executada nesta tarefa. O cliente HTTP externo que
+  chamar `/api/automation` precisa configurar o token local; o frontend
+  estático não recebeu segredo.
+
+---
+
 # F71-03 - Calendar: dia civil local e truncamento (01/01/2027)
 
 Corrige a semântica da agenda do Google Calendar: “agenda de hoje” cobre o

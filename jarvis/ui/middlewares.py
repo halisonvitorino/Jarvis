@@ -32,8 +32,8 @@ SECURITY_HEADERS = {
 }
 
 
-def is_allowed_ws_origin(origin: str | None) -> bool:
-    """Aceita apenas handshakes vindos de páginas locais (A-017)."""
+def is_local_origin(origin: str | None) -> bool:
+    """Aceita somente origem http(s) de loopback (localhost, 127.0.0.1, ::1)."""
     if not origin:
         return False
     try:
@@ -43,6 +43,11 @@ def is_allowed_ws_origin(origin: str | None) -> bool:
     if parsed.scheme not in {"http", "https"}:
         return False
     return (parsed.hostname or "") in ALLOWED_WS_ORIGIN_HOSTS
+
+
+def is_allowed_ws_origin(origin: str | None) -> bool:
+    """Aceita apenas handshakes vindos de páginas locais (A-017)."""
+    return is_local_origin(origin)
 
 
 async def security_headers(request: Request, call_next):  # noqa: ANN001

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 #: Limite do texto enviado para síntese de voz (D-003).
 MAX_TTS_CHARACTERS = 2000
@@ -72,6 +72,8 @@ class CaptureRequest(BaseModel):
 class AutomationProcessOpenRequest(BaseModel):
     """Abrir um programa permitido (Fase 5)."""
 
+    model_config = ConfigDict(extra="forbid")
+
     program: str = Field(min_length=1, max_length=260)
     args: list[str] = Field(default_factory=list, max_length=20)
 
@@ -79,24 +81,30 @@ class AutomationProcessOpenRequest(BaseModel):
 class AutomationProcessCloseRequest(BaseModel):
     """Fechar um processo pelo PID."""
 
+    model_config = ConfigDict(extra="forbid")
+
     pid: int = Field(gt=0)
-    confirm: bool = Field(default=False)
+    confirmation_token: str | None = Field(default=None, max_length=256)
 
 
 class AutomationFileRequest(BaseModel):
     """Ação de arquivo em pasta permitida."""
+
+    model_config = ConfigDict(extra="forbid")
 
     action: str = Field(min_length=1, max_length=16)
     path: str = Field(min_length=1, max_length=1000)
     destination: str | None = Field(default=None, max_length=1000)
     name: str | None = Field(default=None, max_length=255)
     content: str = Field(default="", max_length=100_000)
-    confirm: bool = Field(default=False)
+    confirmation_token: str | None = Field(default=None, max_length=256)
     overwrite: bool = Field(default=False)
 
 
 class AutomationInputRequest(BaseModel):
     """Ação de mouse, teclado ou atalho."""
+
+    model_config = ConfigDict(extra="forbid")
 
     action: str = Field(min_length=1, max_length=16)
     # Sem padrão em x e y: evita clique acidental em (0, 0).
@@ -111,6 +119,8 @@ class AutomationInputRequest(BaseModel):
 class AutomationWindowRequest(BaseModel):
     """Ação de janela: foco ou movimentação."""
 
+    model_config = ConfigDict(extra="forbid")
+
     action: str = Field(min_length=1, max_length=16)
     id: int = Field(gt=0)
     x: int = Field(default=0, ge=-100_000, le=100_000)
@@ -121,6 +131,8 @@ class AutomationWindowRequest(BaseModel):
 
 class AutomationBrowserRequest(BaseModel):
     """Abrir site ou baixar arquivo."""
+
+    model_config = ConfigDict(extra="forbid")
 
     action: str = Field(min_length=1, max_length=16)
     url: str = Field(min_length=1, max_length=2000)

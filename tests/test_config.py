@@ -93,6 +93,31 @@ def test_normaliza_provedor_com_maiusculas_e_espacos():
     assert settings.default_provider == "nvidia"
 
 
+def test_automation_token_vazio_e_permitido():
+    settings = load_settings(_env_file=None, automation_token="")
+
+    assert settings.automation_token == ""
+
+
+def test_automation_token_curto_e_rejeitado():
+    with pytest.raises(ConfigurationError, match="JARVIS_AUTOMATION_TOKEN"):
+        load_settings(_env_file=None, automation_token="a" * 31)
+
+
+def test_automation_token_longo_e_aceito():
+    token = "a" * 32
+    settings = load_settings(_env_file=None, automation_token=token)
+
+    assert settings.automation_token == token
+
+
+def test_env_example_tem_token_vazio():
+    raiz = Path(__file__).resolve().parents[1]
+    texto = (raiz / ".env.example").read_text(encoding="utf-8-sig")
+
+    assert "JARVIS_AUTOMATION_TOKEN=\n" in texto.replace("\r\n", "\n")
+
+
 def test_pyproject_declara_os_extras_de_voz_e_visao():
     raiz = Path(__file__).resolve().parents[1]
     with (raiz / "pyproject.toml").open("rb") as arquivo:

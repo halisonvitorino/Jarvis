@@ -13,6 +13,7 @@ depois de um "sim" do usuário, como manda
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from threading import Lock
@@ -26,10 +27,10 @@ from jarvis.core.logger import get_logger
 
 logger = get_logger(__name__)
 
-#: Palavras que confirmam a ação pendente.
-_CONFIRM_WORDS = frozenset(
-    {"sim", "s", "confirme", "confirmo", "pode", "ok", "autorizo", "prossiga", "yes"}
-)
+#: Palavras que confirmam a ação pendente. Somente palavras fortes.
+_CONFIRM_WORDS = frozenset({"sim", "confirmo", "autorizo"})
+#: Tempo de vida da pendência de confirmação no chat, em segundos.
+_PENDING_TTL_SECONDS = 120.0
 #: Palavras que cancelam a ação pendente.
 _CANCEL_WORDS = frozenset({"nao", "n", "cancela", "cancelar", "deixa", "para"})
 
@@ -91,14 +92,18 @@ class PendingAction:
 
     description: str
     run: Callable[[], Any]
+    expires_at: float = 0.0
 
 
 class AutomationCommands:
     """Transforma comandos do chat em ações da Fase 5."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.settings = settings
         self.policy = SafetyPolicy(settings)
+        self._clock = clock
         self._pending: dict[str, PendingAction] = {}
         self._lock = Lock()
 
@@ -115,12 +120,17 @@ class AutomationCommands:
 
         pending = self._take_pending(session_id)
         if pending is not None:
-            if text in _CONFIRM_WORDS:
-                return self._run_pending(pending)
             if text in _CANCEL_WORDS:
                 return "Ação cancelada."
-            # Outra mensagem: a ação pendente expira e o texto segue normal.
-            logger.info("Ação pendente descartada na sessão %s", session_id)
+            if self._clock() >= pending.expires_at:
+                if text in _CONFIRM_WORDS:
+                    return "A confirmação expirou. Repita o comando."
+                logger.info("Ação pendente expirada na sessão %s", session_id)
+            elif text in _CONFIRM_WORDS:
+                return self._run_pending(pending)
+            else:
+                # Outra mensagem: a ação pendente expira e o texto segue normal.
+                logger.info("Ação pendente descartada na sessão %s", session_id)
 
         try:
             return self._dispatch(session_id, text)
@@ -143,8 +153,9 @@ class AutomationCommands:
         """Guarda a ação e devolve o pedido de confirmação."""
         if not self.settings.automation_require_confirmation:
             return self._run_pending(PendingAction(description, run))
+        expires_at = self._clock() + _PENDING_TTL_SECONDS
         with self._lock:
-            self._pending[session_id] = PendingAction(description, run)
+            self._pending[session_id] = PendingAction(description, run, expires_at)
         sentence = description[:1].upper() + description[1:]
         return f"{sentence}. Responda 'sim' para confirmar."
 

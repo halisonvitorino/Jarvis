@@ -149,6 +149,7 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 | `JARVIS_AUTOMATION_ENABLED`              | `false`                                                       | Liga as rotas de controle do computador                             |
 | `JARVIS_AUTOMATION_INPUT_ENABLED`        | `false`                                                       | Liga mouse, teclado e atalhos                                       |
 | `JARVIS_AUTOMATION_REQUIRE_CONFIRMATION` | `true`                                                        | Exige confirmação em ação destrutiva                                |
+| `JARVIS_AUTOMATION_TOKEN`                 | vazio                                                         | Token local (>= 32 caracteres) exigido no header `X-JARVIS-Automation-Token` das rotas `/api/automation`; vazio responde `503 automation_token_not_configured` |
 | `JARVIS_AUTOMATION_ALLOWED_DIRS`         | `data/automation`                                             | Pastas permitidas, separadas por vírgula                            |
 | `JARVIS_AUTOMATION_ALLOWED_PROGRAMS`     | `notepad,calc,mspaint,explorer`                               | Programas permitidos; `calculadora` e `bloco de notas` são apelidos |
 | `JARVIS_WEB_SEARCH_ENABLED`              | `true`                                                        | Liga a busca na web do chat                                         |
@@ -171,7 +172,11 @@ Todas as variáveis usam o prefixo `JARVIS_` e podem vir do ambiente ou do arqui
 
 As rotas `/api/automation` abrem programas, pastas, manipulam arquivos, usam mouse e
 teclado, controlam janelas, abrem sites e baixam arquivos. A automação fica
-desligada por padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true`. No chat,
+desligada por padrão. Ligue com `JARVIS_AUTOMATION_ENABLED=true` e configure
+`JARVIS_AUTOMATION_TOKEN` com um valor aleatório local de pelo menos 32
+caracteres; as rotas exigem o header `X-JARVIS-Automation-Token` e recusam
+origem externa. Ações destrutivas usam confirmação emitida pelo servidor em
+dois etapas (ver `docs/contrato-http.md`). No chat,
 `abra o bloco de notas`, `abra a calculadora`, `abra a pasta downloads` e
 `abra a pasta <nome>` usam a mesma política. Mouse e teclado exigem
 também `JARVIS_AUTOMATION_INPUT_ENABLED=true`. O plano e a política de

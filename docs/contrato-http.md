@@ -34,6 +34,61 @@ texto de exceção interna ou corpo de erro de provedor.
 | GET | `/api/integrations/calendar/events` | `?days=` (1 a 30, padrão 7), `?scope=today`/`?scope=upcoming` | `{items: [{title, start, end, location, link, all_day}], truncated}` |
 | DELETE | `/api/test/sessions` | — | só em `JARVIS_ENVIRONMENT=dev`; `404` fora dele |
 
+### Controle do computador (`/api/automation`, F71-05)
+
+Todas as rotas `/api/automation/*` (inclusive `GET /status`, `GET /processes` e
+`GET /windows`) exigem o header `X-JARVIS-Automation-Token` com o valor de
+`JARVIS_AUTOMATION_TOKEN` (vazio = não configurado no `.env` local; se
+preenchido, mínimo de 32 caracteres). O token não é aceito por query string,
+corpo JSON ou cookie, não aparece em status, log, erro ou documento e não há
+rota para revelá-lo ou gerá-lo. Além do token, a origem precisa ser local:
+`Origin` (ou `Referer` quando não há `Origin`) aceita somente
+`http(s)://localhost[:porta]`, `http(s)://127.0.0.1[:porta]` e
+`http(s)://[::1][:porta]`; `Sec-Fetch-Site: cross-site` é recusado. Cliente
+local sem `Origin`/`Referer` continua aceito com token válido.
+
+Ordem de verificação: origem externa → token configurado → token válido →
+flag e política da ação. Os erros estáveis são:
+
+| Código | Erro | Situação |
+| --- | --- | --- |
+| `503` | `automation_token_not_configured` | `JARVIS_AUTOMATION_TOKEN` vazio; nenhuma ação executa e o status não é exposto |
+| `401` | `automation_unauthorized` | Header ausente ou token errado |
+| `403` | `automation_origin_forbidden` | Origem externa ou `Sec-Fetch-Site: cross-site`, mesmo com token correto |
+| `403` | `automation_disabled` | Automação desligada (após autenticar) |
+| `403` | `input_disabled` | Mouse/teclado desligados (após autenticar) |
+| `409` | `confirmation_required` | Ação destrutiva sem `confirmation_token` válido |
+
+Ações destrutivas HTTP (`POST /api/automation/processes/close`, `POST
+/api/automation/files` com `action="delete"` e `create` com `overwrite=true`
+em destino existente) não aceitam mais `confirm: true`: schemas de automação
+rejeitam campo desconhecido (`422`). Com
+`JARVIS_AUTOMATION_REQUIRE_CONFIRMATION=true` (padrão), o fluxo é em duas
+etapas:
+
+1. Primeiro pedido autenticado sem token válido → `409` com
+   `{"error": "confirmation_required", "message": "...", "confirmation_token": "<token>", "expires_in_seconds": 60}`.
+   Nada é executado.
+2. Segundo pedido autenticado com o mesmo payload e `confirmation_token` →
+   token validado, expiração e uso único conferidos, token consumido antes de
+   executar. O servidor chama a função interna com confirmação ligada só nesse
+   ponto.
+
+O token de confirmação é aleatório (`secrets.token_urlsafe(32)`), dura 60
+segundos, vale um único uso, fica vinculado à rota mais o payload canônico
+(sem o próprio token) e existe só em memória (hash no servidor, teto de 128
+pendências; reiniciar invalida). Token inválido, expirado, reutilizado ou de
+outro payload devolve `409 confirmation_required` com um novo token para o
+payload atual, sem revelar se o token existiu. `create` com `overwrite=true` e
+destino inexistente não pede confirmação; `create` sem `overwrite` com destino
+existente mantém `422 file_error`. Com
+`JARVIS_AUTOMATION_REQUIRE_CONFIRMATION=false`, a ação destrutiva autenticada
+executa sem token de confirmação; token local e origem continuam obrigatórios.
+
+No chat, a confirmação de ação pendente aceita somente `sim`, `confirmo` ou
+`autorizo` (após normalização de caixa, acentos e pontuação), dentro de 120
+segundos; palavras fracas não confirmam e a pendência expirada não executa.
+
 ### Integrações externas (Fase 7)
 
 As integrações são somente leitura e desligadas por padrão

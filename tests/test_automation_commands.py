@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from jarvis.automation import chat
 from jarvis.automation.chat import AutomationCommands
 from jarvis.automation.safety import CapabilityUnavailable
@@ -17,6 +19,7 @@ def _commands(
     enabled: bool = True,
     require_confirmation: bool = True,
     input_enabled: bool = True,
+    clock=None,
 ) -> AutomationCommands:
     settings = load_settings(
         _env_file=None,
@@ -29,7 +32,9 @@ def _commands(
         log_dir=tmp_path / "logs",
         data_dir=tmp_path,
     )
-    return AutomationCommands(settings)
+    if clock is None:
+        return AutomationCommands(settings)
+    return AutomationCommands(settings, clock=clock)
 
 
 def test_automacao_desligada_nao_intercepta(tmp_path: Path) -> None:
@@ -273,6 +278,75 @@ def test_chat_stream_usa_o_comando(tmp_path: Path) -> None:
             },
         },
     ]
+
+
+def test_apagar_pede_confirmacao(tmp_path: Path) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    commands = _commands(tmp_path)
+
+    pedido = commands.handle("s1", "apague o arquivo nota.txt")
+
+    assert pedido is not None and "sim" in pedido
+    assert alvo.exists()
+    assert commands.handle("s1", "sim") == "Feito: apagar nota.txt."
+    assert not alvo.exists()
+
+
+@pytest.mark.parametrize("palavra", ["sim", "confirmo", "autorizo"])
+def test_palavras_fortes_confirmam_dentro_do_ttl(
+    tmp_path: Path, palavra: str
+) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    agora = [1000.0]
+    commands = _commands(tmp_path, clock=lambda: agora[0])
+
+    assert commands.handle("s1", "apague o arquivo nota.txt") is not None
+    agora[0] += 119.0
+
+    assert commands.handle("s1", palavra) == "Feito: apagar nota.txt."
+    assert not alvo.exists()
+
+
+@pytest.mark.parametrize(
+    "palavra", ["ok", "pode", "s", "confirme", "prossiga", "yes"]
+)
+def test_palavras_fracas_nao_confirmam(tmp_path: Path, palavra: str) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    commands = _commands(tmp_path)
+
+    assert commands.handle("s1", "apague o arquivo nota.txt") is not None
+
+    assert commands.handle("s1", palavra) is None
+    assert alvo.exists()
+    # A pendência foi descartada; confirmação tardia não executa.
+    assert commands.handle("s1", "sim") is None
+    assert alvo.exists()
+
+
+def test_pendencia_expirada_nao_executa_em_120s(tmp_path: Path) -> None:
+    pasta = tmp_path / "auto"
+    pasta.mkdir()
+    alvo = pasta / "nota.txt"
+    alvo.write_text("oi", encoding="utf-8")
+    agora = [1000.0]
+    commands = _commands(tmp_path, clock=lambda: agora[0])
+
+    assert commands.handle("s1", "apague o arquivo nota.txt") is not None
+    agora[0] += 120.0
+
+    assert commands.handle("s1", "sim") == "A confirmação expirou. Repita o comando."
+    assert alvo.exists()
+    assert commands.handle("s1", "sim") is None
+    assert alvo.exists()
 
 
 def test_falha_do_interpretador_nao_derruba_o_turno(tmp_path: Path) -> None:

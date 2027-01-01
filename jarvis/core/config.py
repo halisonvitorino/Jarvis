@@ -195,6 +195,8 @@ class Settings(BaseSettings):
     automation_enabled: bool = Field(default=False)
     automation_input_enabled: bool = Field(default=False)
     automation_require_confirmation: bool = Field(default=True)
+    #: Token local das rotas /api/automation. Vazio = não configurado.
+    automation_token: str = Field(default="")
     automation_allowed_dirs: list[Path] = Field(
         default_factory=lambda: [Path("data/automation")]
     )
@@ -229,6 +231,17 @@ class Settings(BaseSettings):
                 return value
             return [item.strip() for item in text.split(",") if item.strip()]
         return value
+
+    @field_validator("automation_token")
+    @classmethod
+    def _validate_automation_token(cls, value: str) -> str:
+        """Aceita vazio (não configurado) ou token com pelo menos 32 caracteres."""
+        token = value.strip()
+        if token and len(token) < 32:
+            raise ValueError(
+                "JARVIS_AUTOMATION_TOKEN precisa ter pelo menos 32 caracteres."
+            )
+        return token
 
     @field_validator("provider_order", mode="before")
     @classmethod
